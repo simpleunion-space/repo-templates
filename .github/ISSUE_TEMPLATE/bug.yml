@@ -1,0 +1,51 @@
+name: Bug report / Сообщение об ошибке
+description: Report a reproducible problem without sensitive data. / Сообщите о воспроизводимой проблеме без чувствительных данных.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not include secrets, personal data, private paths, or private logs. /
+        Не указывайте секреты, персональные данные, приватные пути или приватные логи.
+  - type: input
+    id: area
+    attributes:
+      label: Affected area / Затронутая область
+      description: Name a path, skill, template, profile, generator, or documentation page. / Укажите путь, навык, шаблон, профиль, генератор или страницу документации.
+      placeholder: src/skills/example or src/python-template
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment and versions / Окружение и версии
+      description: Include the operating system, relevant tool versions, and the repository revision when known. / Укажите ОС, версии используемых инструментов и revision репозитория, если он известен.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / Шаги воспроизведения
+      description: Provide the smallest reproducible sequence. / Опишите минимальную воспроизводимую последовательность.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result / Ожидаемый результат
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result and safe logs / Фактический результат и безопасные логи
+      description: Remove secrets, personal data, and private paths before pasting logs. / Перед вставкой логов удалите секреты, персональные данные и приватные пути.
+    validations:
+      required: true
+  - type: checkboxes
+    id: safe-data
+    attributes:
+      label: Data safety / Безопасность данных
+      options:
+        - label: I removed secrets, personal data, private paths, and private logs. / Я удалил(а) секреты, персональные данные, приватные пути и приватные логи.
+          required: true

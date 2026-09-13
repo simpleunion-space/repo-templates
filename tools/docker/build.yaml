@@ -1,0 +1,14 @@
+name: repo-template
+
+services:
+  build:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    working_dir: /workspace
+    command: ["sh", "tools/scripts/build.sh"]
+    volumes:
+      - ../..:/workspace:ro
+      - ../../build:/workspace/build
+    tmpfs:
+      - /tmp

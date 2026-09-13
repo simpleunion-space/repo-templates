@@ -1,0 +1,16 @@
+name: repo-template
+
+services:
+  tests:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    working_dir: /workspace
+    command: ["sh", "tools/scripts/tests.sh"]
+    environment:
+      TEMPLATE_BIND_MOUNT_ROOT: /workspace/.cache/template-bind-mount
+    volumes:
+      - ../..:/workspace:ro
+      - ../../.cache/template-bind-mount:/workspace/.cache/template-bind-mount
+    tmpfs:
+      - /tmp

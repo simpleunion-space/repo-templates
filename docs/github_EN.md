@@ -1,0 +1,36 @@
+# GitHub: catalog publication
+
+The GitHub configuration belongs only to the `repo-template` root. Generators do not copy `.github` into repositories they create.
+
+Regular GitHub YAML files use the `.yaml` extension. GitHub Issue Forms are an
+exception because GitHub requires `.yml`; the Jekyll configuration likewise
+keeps its documented `docs/_config.yml` name.
+
+## Pages
+
+Select **GitHub Actions** as the GitHub Pages publishing source. The `Documentation Pages` workflow builds and deploys `docs/` from `master` or by manual dispatch; pull requests have no automatic workflow.
+
+## Release
+
+Pushing a complete SemVer `vX.Y.Z` tag, including prerelease and build metadata, runs catalog Compose checks. The workflow creates or resumes a draft GitHub Release with a `repo-templates-<tag>.tar.gz` archive, creates a provenance attestation, and publishes the Release after uploading the archive. After a release, verify the downloaded file with:
+
+```powershell
+gh attestation verify repo-templates-vX.Y.Z.tar.gz --repo simpleunion-space/repo-templates --signer-workflow simpleunion-space/repo-templates/.github/workflows/release.yaml
+```
+
+A rerun can continue only a draft release; a published release is never changed.
+
+## Pull request
+
+`.github/PULL_REQUEST_TEMPLATE.md` is the single bilingual manual checklist. It requires local Compose checks and documentation updates, but creates no required GitHub checks.
+
+## Issues
+
+Only two bilingual forms are available: **Bug report** for a reproducible
+problem and **Feature request** for a scoped proposal. Blank Issues are
+disabled. The forms do not assign labels or assignees, add an Issue to a
+Project, or start a workflow.
+
+The area field accepts a path, skill, template, profile, generator, or
+documentation page. Do not include secrets, personal data, private paths, or
+private logs.

@@ -1,0 +1,50 @@
+name: Feature request / Предложение функции
+description: Propose a scoped improvement without sensitive data. / Предложите ограниченное улучшение без чувствительных данных.
+title: "[Feature] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not include secrets, personal data, private paths, or private logs. /
+        Не указывайте секреты, персональные данные, приватные пути или приватные логи.
+  - type: input
+    id: area
+    attributes:
+      label: Intended area / Предполагаемая область
+      description: Name a path, skill, template, profile, generator, or documentation page. / Укажите путь, навык, шаблон, профиль, генератор или страницу документации.
+      placeholder: src/skills/example or src/python-template
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem to solve / Решаемая проблема
+      description: Describe the user need and current limitation. / Опишите потребность пользователя и текущее ограничение.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior / Предлагаемое поведение
+      description: Explain the intended result without prescribing an implementation. / Опишите желаемый результат, не предписывая реализацию.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria / Критерии приёмки
+      description: List observable outcomes that make the request complete. / Перечислите наблюдаемые результаты, по которым запрос считается выполненным.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and references / Альтернативы и ссылки
+      description: "Optional: describe alternatives, constraints, or public references. / Необязательно: опишите альтернативы, ограничения или публичные источники."
+  - type: checkboxes
+    id: safe-data
+    attributes:
+      label: Data safety / Безопасность данных
+      options:
+        - label: This request contains no secrets, personal data, private paths, or private logs. / В запросе нет секретов, персональных данных, приватных путей или приватных логов.
+          required: true

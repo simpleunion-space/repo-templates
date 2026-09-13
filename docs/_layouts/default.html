@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="{{ page.lang | default: 'ru' }}">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ page.title }} · {{ site.title }}</title>
+  </head>
+  <body>
+    <nav>
+      <a href="{{ '/index.html' | relative_url }}">Русский</a>
+      <a href="{{ '/index_EN.html' | relative_url }}">English</a>
+    </nav>
+    <main>
+      {{ content }}
+    </main>
+  </body>
+</html>

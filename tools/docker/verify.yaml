@@ -1,0 +1,13 @@
+name: repo-template
+
+services:
+  verify:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    working_dir: /workspace
+    command: ["sh", "tools/scripts/verify.sh"]
+    volumes:
+      - ../..:/workspace:ro
+    tmpfs:
+      - /tmp
