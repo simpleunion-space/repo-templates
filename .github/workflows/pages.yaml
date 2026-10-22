@@ -2,21 +2,17 @@ name: Documentation Pages
 
 on:
   push:
-    branches:
-      - master
+    branches: ["**"]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: github-pages
-  cancel-in-progress: true
-
 jobs:
   build:
     name: Build documentation site
-    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -35,7 +31,10 @@ jobs:
   deploy:
     name: Deploy documentation site
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: github-pages
+      cancel-in-progress: true
     permissions:
       pages: write
       id-token: write

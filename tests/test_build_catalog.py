@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 import json
+import os
+import re
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from urllib.parse import urljoin, urlsplit
 
 from tools.build_catalog import (
     ARCHIVE_NAME,
@@ -56,7 +60,7 @@ class CatalogBuildTests(unittest.TestCase):
                 names = package.getnames()
                 self.assertIn(f"{ARCHIVE_ROOT}/README.md", names)
                 self.assertIn(
-                    f"{ARCHIVE_ROOT}/src/base-template/.template/template.json",
+                    f"{ARCHIVE_ROOT}/src/base-tmpl/.template/template.json",
                     names,
                 )
                 self.assertNotIn(f"{ARCHIVE_ROOT}/build/catalog/{ARCHIVE_NAME}", names)
@@ -79,10 +83,11 @@ class CatalogBuildTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             temporary_root = Path(temporary)
             catalog = temporary_root / "catalog"
-            template = catalog / "src" / "alpha-template"
+            template = catalog / "src" / "alpha-tmpl"
             template.mkdir(parents=True)
             template.joinpath("marker.txt").write_text("one\n", encoding="utf-8")
             catalog.joinpath("README.md").write_text("Catalog\n", encoding="utf-8")
+            catalog.joinpath("VERSION").write_text("1.0.0\n", encoding="utf-8")
             generated = catalog / "release-assets"
             generated.mkdir()
             generated.joinpath("ignored.txt").write_text(
@@ -118,25 +123,92 @@ class CatalogBuildTests(unittest.TestCase):
 
     def test_jekyll_builds_the_bilingual_pages_site(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            site = Path(temporary) / "site"
-            result = self.run_jekyll(site)
+            for baseurl in ("", "/repo-template"):
+                with self.subTest(baseurl=baseurl):
+                    site = Path(temporary) / (baseurl.strip("/") or "root")
+                    result = self.run_jekyll(site, baseurl)
+                    self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                    for page, lang in (
+                        ("index.html", "ru"),
+                        ("index_EN/index.html", "en"),
+                        ("architecture/index.html", "ru"),
+                        ("architecture_EN/index.html", "en"),
+                        ("hosting/index.html", "ru"),
+                        ("hosting_EN/index.html", "en"),
+                    ):
+                        html = (site / page).read_text(encoding="utf-8")
+                        self.assertIn(f'<html lang="{lang}">', html)
+                        self.assertIn('lang="ru">Русский</a>', html)
+                        self.assertIn('lang="en">English</a>', html)
 
-            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-            self.assertTrue((site / "index.html").is_file())
-            self.assertTrue((site / "index_EN" / "index.html").is_file())
+                    for page in site.rglob("*.html"):
+                        page_path = page.relative_to(site).as_posix()
+                        origin = f"https://pages.example.test{baseurl}/{page_path}"
+                        for href in re.findall(r'href="([^"]+)"', page.read_text(encoding="utf-8")):
+                            url = urlsplit(urljoin(origin, href))
+                            if url.netloc != "pages.example.test":
+                                continue
+                            self.assertTrue(url.path.startswith(f"{baseurl}/"), (page_path, href))
+                            local_path = url.path.removeprefix(f"{baseurl}/")
+                            self.assertNotEqual(".md", Path(local_path).suffix, (page_path, href))
+                            target = site / local_path
+                            if url.path.endswith("/"):
+                                target /= "index.html"
+                            self.assertTrue(target.is_file(), (page_path, href, target))
 
-    def test_build_script_replaces_only_its_output_directories(self) -> None:
-        build_script = (ROOT / "tools" / "scripts" / "build.sh").read_text(
-            encoding="utf-8",
-        )
+    @unittest.skipIf(os.name == "nt", "the executable Python Jekyll fixture uses a POSIX shebang")
+    def test_build_script_isolates_outputs_and_rejects_invalid_path(self) -> None:
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+            project = Path(temporary)
+            bin_dir = project / "bin"
+            bin_dir.mkdir()
+            tools = project / "tools"
+            tools.mkdir()
+            stub = """\
+import sys
+from pathlib import Path
 
-        self.assertIn("rm -rf build/catalog build/site", build_script)
-        self.assertNotIn("rm -rf build\n", build_script)
-        self.assertIn('mv "$temporary_root/catalog" build/catalog', build_script)
-        self.assertIn('mv "$temporary_root/site" build/site', build_script)
+target = Path(sys.argv[sys.argv.index(OPTION) + 1])
+target.mkdir(parents=True, exist_ok=True)
+(target / "result").write_text(ARTIFACT)
+"""
+            (tools / "build_catalog.py").write_text(
+                'OPTION = "--output-dir"\nARTIFACT = "catalog"\n' + stub, encoding="utf-8"
+            )
+            jekyll = bin_dir / "jekyll"
+            jekyll.write_text(
+                '#!/usr/bin/env python3\nOPTION = "--destination"\nARTIFACT = "site"\n' + stub,
+                encoding="utf-8",
+            )
+            jekyll.chmod(0o755)
+            env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"])
+            command = [sys.executable, str(ROOT / "tools/scripts/build.py")]
+            for config in ("Debug", "Release"):
+                env["TEMPLATE_BUILD_CONFIGURATION"] = config
+                result = subprocess.run(
+                    command, cwd=project, env=env, capture_output=True, check=False
+                )
+                self.assertEqual(0, result.returncode, result.stderr)
+                for artifact in ("catalog", "site"):
+                    marker = project / "builds" / artifact / config.lower() / "result"
+                    self.assertEqual(artifact, marker.read_text().strip())
+                    marker.write_text(config)
+            env["TEMPLATE_BUILD_CONFIGURATION"] = "Debug"
+            self.assertEqual(
+                0, subprocess.run(command, cwd=project, env=env, check=False).returncode
+            )
+            for artifact in ("catalog", "site"):
+                self.assertEqual(
+                    "Release", (project / "builds" / artifact / "release/result").read_text()
+                )
+            env["TEMPLATE_BUILD_CONFIGURATION"] = "../other"
+            self.assertNotEqual(
+                0, subprocess.run(command, cwd=project, env=env, check=False).returncode
+            )
+            self.assertFalse((project / "other").exists())
 
     @staticmethod
-    def run_jekyll(site: Path) -> subprocess.CompletedProcess[str]:
+    def run_jekyll(site: Path, baseurl: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [
                 "jekyll",
@@ -146,6 +218,8 @@ class CatalogBuildTests(unittest.TestCase):
                 "docs",
                 "--destination",
                 str(site),
+                "--baseurl",
+                baseurl,
             ],
             cwd=ROOT,
             text=True,

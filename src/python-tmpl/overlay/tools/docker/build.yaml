@@ -1,0 +1,14 @@
+name: "{{PROJECT_SLUG}}"
+
+services:
+  build:
+    build:
+      context: ../..
+      dockerfile: tools/docker/Dockerfile
+    working_dir: /workspace
+    command: ["python", "tools/scripts/build.py"]
+    environment:
+      TEMPLATE_BUILD_OUTPUT: ${TEMPLATE_BUILD_OUTPUT:-builds}
+      TEMPLATE_BUILD_CONFIGURATION: ${TEMPLATE_BUILD_CONFIGURATION:-Debug}
+    volumes:
+      - ../..:/workspace

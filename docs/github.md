@@ -1,3 +1,8 @@
+---
+title: "GitHub: публикация каталога"
+lang: ru
+---
+
 # GitHub: публикация каталога
 
 GitHub-конфигурация относится только к корню `repo-template`. Генераторы не копируют `.github` в создаваемые репозитории.
@@ -8,17 +13,17 @@ Issue Forms: GitHub требует для них `.yml`; файл конфигу
 
 ## Pages
 
-В GitHub Pages выберите publishing source **GitHub Actions**. Workflow `Documentation Pages` собирает и публикует `docs/` из `master` либо при ручном запуске; для Pull Request автоматический workflow не запускается.
+В GitHub Pages выберите publishing source **GitHub Actions**. Workflow `Documentation Pages` собирает и публикует `docs/` из ветки по умолчанию либо при ручном запуске; для Pull Request автоматический workflow не запускается.
 
 ## Release
 
-Push полного SemVer-тега `vX.Y.Z`, включая prerelease и build metadata, запускает Compose-проверки каталога. Workflow создаёт или продолжает draft GitHub Release с архивом `repo-templates-<tag>.tar.gz`, создаёт provenance attestation и публикует Release после загрузки архива. После выпуска проверьте скачанный файл командой:
+Push аннотированного SemVer-тега `vX.Y.Z`, включая prerelease и build metadata, запускает Compose-проверки каталога. Workflow создаёт provenance attestation и публикует GitHub Release после загрузки архива `repo-templates-vX.Y.Z.tar.gz` и `SHA256SUMS`. Для проверки скачанного архива используйте команду ниже.
 
 ```powershell
 gh attestation verify repo-templates-vX.Y.Z.tar.gz --repo simpleunion-space/repo-templates --signer-workflow simpleunion-space/repo-templates/.github/workflows/release.yaml
 ```
 
-Повторный запуск может продолжить только draft release; опубликованный release не изменяется.
+Повторный запуск догружает недостающие файлы в черновик или сверяет уже опубликованные файлы. [Выпуски каталога](../releases/)
 
 ## Pull request
 

@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 2,
+  "id": "python-apiapp",
+  "parentProfile": "python",
+  "requiredBaseSchemaVersion": 2,
+  "requiredParentSchemaVersion": 2,
+  "compositionGroup": "python-components",
+  "compositionOrder": 30,
+  "requiredTokens": [
+    "PRJ_NAME",
+    "PROJECT_SLUG",
+    "PYTHON_PACKAGE",
+    "PYTHON_VERSION"
+  ],
+  "removePaths": [
+    "src/.gitkeep",
+    "tests/.gitkeep"
+  ],
+  "pathRequirements": [
+    {
+      "path": "tests/apiapp",
+      "kind": "directory",
+      "status": "required"
+    },
+    {
+      "path": "tools/docker/compose.yaml",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "src/apiapp",
+      "kind": "directory",
+      "status": "required"
+    },
+    {
+      "path": "src/apiapp/pyproject.toml",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/docker/Dockerfile.api",
+      "kind": "file",
+      "status": "required"
+    }
+  ],
+  "composeService": {
+    "name": "api",
+    "file": "fragments/compose-service.yaml",
+    "port": "127.0.0.1:${API_PORT:-8081}:8080"
+  },
+  "fragments": [
+    {
+      "source": "fragments/AGENTS.md",
+      "target": "AGENTS.md"
+    }
+  ]
+}

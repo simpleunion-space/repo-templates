@@ -1,40 +1,48 @@
+---
+title: "Разработка"
+lang: ru
+---
+
 # Разработка
 
 | Действие | Команда | Побочные эффекты |
 | --- | --- | --- |
-| Test | `docker compose -f tools/docker/tests.yaml run --rm tests` | Локальный Docker image/cache; unittest генераторов и линтеры каталога |
-| Verify | `docker compose -f tools/docker/verify.yaml run --rm verify` | Локальный Docker image/cache; base preflight и статический контракт каталога |
-| Build | `docker compose -f tools/docker/build.yaml run --rm build` | Локальный Docker image/cache; заменяет только `build/catalog` и `build/site` |
-| Workspace | `docker compose -f tools/docker/compose.yaml up -d workspace` | Локальный контейнер workspace |
+| Verify | `make -f make/Makefile verify` | Кэш Docker; предварительная проверка и статический контракт каталога |
+| Tests | `make -f make/Makefile tests` | Кэш Docker; тесты генераторов, линтеры и порог покрытия |
+| Build Debug | `make -f make/Makefile build` | Кэш Docker; результаты в `builds/{catalog,site}/debug` |
+| Build Release | `make -f make/Makefile build CONFIG=Release` | Кэш Docker; результаты в `builds/{catalog,site}/release` |
+| Workspace | `make -f make/Makefile up` | Запускает локальный workspace; `ENV=local_docker` пересобирает контейнер |
 
-На Windows, Linux и macOS запускайте проверки только приведёнными командами Docker Compose. Те же Compose-команды доступны через `make -f make/Makefile <цель>` как удобный фасад для Linux и macOS; `tools/scripts/*.sh` вызываются контейнерами и не являются публичным способом запуска. Проверка не выполняет git init, deploy, apply, миграции или обращения к инфраструктуре. Docker может загрузить образ тестового окружения при первом запуске.
+Публичные команды каталога запускаются через `make -f make/Makefile <цель>`. Дополнительные цели каталога — `generate`, `update-plan`, `update-apply` и `update-recover`. Make вызывает Python и Docker Compose. `PYTHON` позволяет выбрать интерпретатор.
 
-`verify` сначала запускает `verify-template.sh` для base-контракта, template tokens и whitespace Git diff, затем проверяет root-only материалы каталога. `tests` генерирует все одиннадцать профилей во временных каталогах, проверяет `pathRequirements` schema v2, запускает unittest и линтеры и не затрагивает сохранённые пользовательские `.tmp`. Регрессия Windows bind mount записывает диагностические результаты обоих генераторов в отдельные уникальные каталоги игнорируемого `.cache/template-bind-mount`; контейнерный `/tmp` остаётся эталонной файловой системой. Генераторы всегда собирают результат во внутреннем temporary-каталоге и публикуют его в назначение только после успешной проверки.
+`verify` выполняет базовую проверку с `verify_template.py`, затем проверяет файлы каталога. `tests` проверяет `pathRequirements`, состав профилей, обновление и переносимость через unittest и линтеры. Для тестов на Windows bind mount используются отдельные временные каталоги. Генератор проверяет дерево до публикации. [Назначения Python-инструментов](../tools/)
 
-`build` без чтения Git-состояния собирает детерминированный archive, manifest и `SHA256SUMS` в `build/catalog`, а Jekyll-сайт — в `build/site`. Manifest содержит тип артефакта, schema version и content hashes всего каталога и одиннадцати профилей, но не содержит tag, commit или timestamp. Build заменяет только эти два output-каталога; GitHub Release использует отдельный tag/commit-pinned archive.
+`build` без чтения Git-состояния собирает детерминированный archive, manifest и `SHA256SUMS`, а также Jekyll-сайт. По умолчанию Debug-результаты размещаются в `builds/{catalog,site}/debug`; `CONFIG=Release` — в `builds/{catalog,site}/release`. Manifest содержит тип артефакта, schema version и content hashes всего каталога и всех профилей, но не содержит tag, commit или timestamp. GitHub Release использует отдельный tag/commit-pinned archive.
 
 ## catalog и site — в чём разница
 
-`build/catalog` — детерминированный машиночитаемый снэпшот самих
+Каждый режим `build` заменяет только результаты соответствующего каталога `builds/<component>/debug` или `builds/<component>/release`.
+
+`builds/catalog/debug` — детерминированный машиночитаемый снэпшот самих
 шаблонов: архив, `manifest.json` и `SHA256SUMS`. Строит его
 `tools/build_catalog.py`; версия, пересобранная из tag-pinned коммита,
 прикрепляется к GitHub Release и потребляется программно — например,
 skill `create-repository` в AiSkills клонирует репозиторий именно ради
 содержимого, зеркального этому каталогу.
 
-`build/site` — обычный человекочитаемый сайт документации, собранный
-Jekyll из `docs/` и публикуемый в GitHub Pages. Он для чтения людьми, а
-не для программного потребления.
+`builds/site/debug` — обычный человекочитаемый сайт документации, собранный
+Jekyll из `docs/`. Этот же исходник используют GitHub Pages, GitLab Pages и
+GitVerse Pages.
 
 Оба собираются одной командой `build` для локального удобства, но это
 независимые артефакты с разными потребителями и разными каналами
 публикации (Release vs Pages).
 
-## Контракт base-template в корне
+## Контракт base-tmpl в корне
 
-Корень `repo-template` соблюдает все обязательные пути `base-template`: `src`, `make`, `tests`, `tools`, общие root-документы, Makefile, скрипты и три обязательных Compose-файла. Его четвёртый `compose.yaml` — root-only локальный workspace, тогда как у генерируемых репозиториев Compose runtime добавляют только профили Worker и Web. В отличие от сгенерированного base-репозитория он содержит `src/*-template`, каталоговые unittest, генераторы в `make/` и root-only `.github`. Эти отличия проверяются каталоговыми тестами; `build/catalog` и `build/site` являются игнорируемыми локальными артефактами. Расширенный Docker toolchain, `.yamllint` и GitHub Pages/Release/Issue/PR с Jekyll-документацией также допустимы только в root и не входят в генерируемые репозитории.
-## GitHub-интеграция каталога
+Корень `repo-template` соблюдает все обязательные пути `base-tmpl`: `src`, `make`, `tests`, `tools`, общие root-документы, Makefile, скрипты и три обязательных Compose-файла. Его четвёртый `compose.yaml` — root-only локальный workspace, тогда как у генерируемых репозиториев Compose runtime добавляют только профили Worker и Web. В отличие от сгенерированного base-репозитория он содержит `src/*-tmpl`, каталоговые unittest, генераторы в `tools/generators/` и root-only `.github`. Эти отличия проверяются каталоговыми тестами; `builds/catalog/debug` и `builds/site/debug` являются игнорируемыми локальными артефактами. Расширенный Docker toolchain, `.yamllint` и GitHub Pages/Release/Issue/PR с Jekyll-документацией также допустимы только в root и не входят в генерируемые репозитории.
+## Интеграция каталога с площадками
 
-Конфигурация `.github` существует только в корне `repo-template`: она не переносится в `src/*-template` и не создаётся генераторами. `Documentation Pages` собирает и публикует `docs/` из `master` либо при ручном запуске; для Pull Request автоматический workflow не запускается. Pull request использует двуязычный ручной checklist без обязательных GitHub checks.
+`.github`, `.gitlab` и `.gitlab-ci.yml` относятся только к корню каталога. Шаблоны задач и запросов на слияние двуязычны. Площадки публикации сайта, порядок настройки и проверка описаны в [инструкции](../hosting/).
 
-Владелец репозитория один раз выбирает `GitHub Actions` как publishing source в настройках GitHub Pages. Push полного SemVer-тега `vX.Y.Z`, включая prerelease и build metadata, запускает Compose-проверки, создаёт или продолжает draft GitHub Release с архивом `repo-templates-<tag>.tar.gz` и provenance attestation; опубликованный release не изменяется. NuGet, PyPI, deploy, apply и другие внешние публикации отсутствуют. Подробности — в [github.md](github.md).
+Отправка аннотированного SemVer-тега `vX.Y.Z` запускает проверки и выпуск архива на GitHub, GitLab и GitVerse. [Выпуски каталога](../releases/)

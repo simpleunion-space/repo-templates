@@ -6,9 +6,12 @@ services:
       context: .
       dockerfile: Dockerfile
     working_dir: /workspace
-    command: ["sh", "tools/scripts/build.sh"]
+    command: ["python3", "tools/scripts/build.py"]
+    environment:
+      TEMPLATE_BUILD_CONFIGURATION: ${TEMPLATE_BUILD_CONFIGURATION:-Debug}
+      TEMPLATE_BUILD_OUTPUT: ${TEMPLATE_BUILD_OUTPUT:-builds}
     volumes:
       - ../..:/workspace:ro
-      - ../../build:/workspace/build
+      - ../../builds:/workspace/builds
     tmpfs:
       - /tmp

@@ -1,0 +1,17 @@
+[dependency-groups]
+dev = [
+  "build>=1.2,<2",
+  "hatchling>=1.27,<2",
+  "pytest>=8.3,<9",
+  "coverage>=7.10,<8",
+  "ruff>=0.11,<1"
+]
+
+[tool.pytest.ini_options]
+addopts = "-q"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "{{PYTHON_RUFF_TARGET}}"
+src = [".", "src", "src/*/src"]

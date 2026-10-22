@@ -23,12 +23,21 @@ ARCHIVE_ROOT = "repo-templates-catalog"
 PROFILES = (
     "base",
     "net",
+    "net-library",
     "net-cliapp",
-    "net-workerapp",
+    "net-apiapp",
     "net-webapp",
+    "net-workerapp",
     "net-desktopapp",
+    "net-unity",
+    "mkdocs-site",
+    "roadmap",
     "python",
-    "unity",
+    "python-library",
+    "python-cliapp",
+    "python-apiapp",
+    "python-webapp",
+    "python-workerapp",
     "iac-base",
     "ansible",
     "salt",
@@ -43,6 +52,8 @@ EXCLUDED_DIRECTORIES = frozenset(
         ".venv",
         "__pycache__",
         "build",
+        "builds",
+        "reports",
         "release-assets",
         "release-source",
     },
@@ -83,7 +94,7 @@ def build_catalog_assets(
 def validate_catalog(catalog_root: Path, profiles: tuple[str, ...]) -> None:
     """Reject missing profile sources before producing an incomplete snapshot."""
     for profile in profiles:
-        template = catalog_root / "src" / f"{profile}-template"
+        template = catalog_root / "src" / f"{profile}-tmpl"
         if not template.is_dir():
             raise ValueError(f"missing profile source: {template}")
 
@@ -118,6 +129,7 @@ def build_manifest(
     """Describe the current catalog only through stable content hashes."""
     return {
         "artifact_type": ARTIFACT_TYPE,
+        "version": (catalog_root / "VERSION").read_text(encoding="utf-8").strip(),
         "catalog_content_sha256": hash_files(catalog_root, files),
         "profiles": [
             {
@@ -127,7 +139,7 @@ def build_manifest(
                         path
                         for path in files
                         if path.is_relative_to(
-                            catalog_root / "src" / f"{profile}-template",
+                            catalog_root / "src" / f"{profile}-tmpl",
                         )
                     ],
                 ),

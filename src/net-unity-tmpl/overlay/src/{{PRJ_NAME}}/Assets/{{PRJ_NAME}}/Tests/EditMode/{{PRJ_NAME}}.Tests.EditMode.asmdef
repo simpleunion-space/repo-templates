@@ -1,0 +1,21 @@
+{
+  "name": "{{PRJ_NAME}}.Tests.EditMode",
+  "rootNamespace": "{{PRJ_NAME}}.Tests",
+  "references": [
+    "{{PRJ_NAME}}.Runtime"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false,
+  "optionalUnityReferences": [
+    "TestAssemblies"
+  ]
+}

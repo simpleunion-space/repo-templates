@@ -1,0 +1,7 @@
+{
+  "include": ["src/**/*.cs"],
+  "exclude": [],
+  "cli_smoke": [],
+  "line_min": 50,
+  "branch_min": 50
+}

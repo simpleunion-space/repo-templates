@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>{{PRJ_NAME}}.Core</AssemblyName>
+    <RootNamespace>{{PRJ_NAME}}.Core</RootNamespace>
+  </PropertyGroup>
+</Project>

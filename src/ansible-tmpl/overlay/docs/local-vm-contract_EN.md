@@ -1,0 +1,7 @@
+# Optional Local VM validation
+
+The infrastructure repository that owns the stand may implement `make -f make/Makefile tests LOCAL_VM=1`. Plain `tests` continues to run autonomous checks. Use the documented layout in the [Russian contract](local-vm-contract.md) to implement the inventory, runner, stage journal, evidence and fixtures in the owner repository.
+
+The runner executes `preparation`, `sources-build`, `stand-preparation`, `deployment`, `acceptance` and `completion` in order. `run.ps1` orchestrates the stages. `runtime.ps1` handles timeouts and interruptions. `preflight.ps1`, `sources-build.ps1`, `vm-lifecycle.ps1`, `deployment.ps1`, `acceptance.ps1` and `evidence.ps1` handle the operational steps. Run the child Make goals `verify`, `tests` and `build CONFIG=Release` against pinned sources without re-entering Local VM. Release artifacts come from `builds/<component>/release/`.
+
+On resume, preserve the run ID, assign a new attempt ID and verify ownership and previous evidence before skipping any stage. Record the UTC time, duration, diagnostics and status for each stage. Use `PASS`, `FAIL`, `SKIP` or `NOT_APPLICABLE` and explain any skipped or inapplicable stage. A partial run cannot satisfy the full acceptance gate. Publish the final Markdown to `reports/local_vm/<attemptId>/report.md`. Keep evidence and journals needed for resuming in the owner repository's operational storage.

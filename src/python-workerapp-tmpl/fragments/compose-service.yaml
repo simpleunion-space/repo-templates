@@ -1,0 +1,12 @@
+  {{COMPOSE_SERVICE_NAME}}:
+    build:
+      context: ../..
+      dockerfile: tools/docker/{{COMPOSE_DOCKERFILE}}
+    environment:
+      PYTHONUNBUFFERED: "1"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os; os.kill(1, 0)"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 2s

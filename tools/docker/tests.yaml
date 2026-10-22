@@ -6,11 +6,12 @@ services:
       context: .
       dockerfile: Dockerfile
     working_dir: /workspace
-    command: ["sh", "tools/scripts/tests.sh"]
+    command: ["python3", "tools/scripts/tests.py"]
     environment:
-      TEMPLATE_BIND_MOUNT_ROOT: /workspace/.cache/template-bind-mount
+      TEMPLATE_BIND_MOUNT_ROOT: /workspace/.tmp/template-bind-mount
     volumes:
       - ../..:/workspace:ro
-      - ../../.cache/template-bind-mount:/workspace/.cache/template-bind-mount
+      - ../../.tmp/template-bind-mount:/workspace/.tmp/template-bind-mount
     tmpfs:
       - /tmp
+      - /workspace/.tmp:exec

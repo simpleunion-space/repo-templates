@@ -1,0 +1,14 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "{{PYTHON_PACKAGE}}-apiapp"
+version = "0.1.0"
+description = "Django REST Framework API with a health endpoint and no database models."
+readme = "README_EN.md"
+requires-python = ">={{PYTHON_VERSION}}"
+dependencies = ["Django>=5.2,<6", "djangorestframework>=3.16,<4"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/{{PYTHON_PACKAGE}}_api"]

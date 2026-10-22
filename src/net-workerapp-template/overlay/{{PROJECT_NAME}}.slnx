@@ -1,6 +1,0 @@
-<Solution>
-  <Project Path="src/{{PROJECT_NAME}}.Core/{{PROJECT_NAME}}.Core.csproj" />
-  <Project Path="src/{{PROJECT_NAME}}.WorkerApp/{{PROJECT_NAME}}.WorkerApp.csproj" />
-  <Project Path="tests/{{PROJECT_NAME}}.Core/{{PROJECT_NAME}}.Core.Tests.csproj" />
-  <Project Path="tests/{{PROJECT_NAME}}.WorkerApp/{{PROJECT_NAME}}.WorkerApp.Tests.csproj" />
-</Solution>

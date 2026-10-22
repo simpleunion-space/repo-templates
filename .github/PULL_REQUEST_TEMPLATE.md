@@ -18,4 +18,4 @@
 ## repo-template checklist / Проверка repo-template
 
 - [ ] Changed manifests, profiles, or generators have relevant tests. / Для изменённых manifest, профилей или генераторов добавлены необходимые тесты.
-- [ ] Local `build/catalog` and `build/site` artifacts are generated, not committed. / Локальные артефакты `build/catalog` и `build/site` сгенерированы и не добавлены в Git.
+- [ ] Local `builds/catalog/debug` and `builds/site/debug` artifacts are generated, not committed. / Локальные артефакты `builds/catalog/debug` и `builds/site/debug` сгенерированы и не добавлены в Git.

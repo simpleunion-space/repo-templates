@@ -6,7 +6,7 @@ services:
       context: .
       dockerfile: Dockerfile
     working_dir: /workspace
-    command: ["sh", "tools/scripts/verify.sh"]
+    command: ["python3", "tools/scripts/verify.py"]
     volumes:
       - ../..:/workspace:ro
     tmpfs:

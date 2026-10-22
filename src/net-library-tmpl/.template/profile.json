@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 2,
+  "id": "net-library",
+  "parentProfile": "net",
+  "requiredBaseSchemaVersion": 2,
+  "requiredParentSchemaVersion": 2,
+  "requiredTokens": [
+    "PRJ_NAME",
+    "PROJECT_SLUG",
+    "DOTNET_SDK_VERSION",
+    "TARGET_FRAMEWORK"
+  ],
+  "compositionGroup": "net-components",
+  "compositionOrder": 40,
+  "packageVersions": {},
+  "fragments": [
+    {
+      "source": "fragments/AGENTS.md",
+      "target": "AGENTS.md"
+    }
+  ],
+  "removePaths": [
+    "src/.gitkeep",
+    "tests/.gitkeep"
+  ],
+  "pathRequirements": [
+    {
+      "path": "src/{{PRJ_NAME}}.Core",
+      "kind": "directory",
+      "status": "required"
+    },
+    {
+      "path": "src/{{PRJ_NAME}}.Core/{{PRJ_NAME}}.Core.csproj",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tests/{{PRJ_NAME}}.Core",
+      "kind": "directory",
+      "status": "required"
+    },
+    {
+      "path": "tests/{{PRJ_NAME}}.Core/{{PRJ_NAME}}.Core.Tests.csproj",
+      "kind": "file",
+      "status": "required"
+    }
+  ]
+}

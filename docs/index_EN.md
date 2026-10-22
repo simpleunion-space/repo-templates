@@ -2,15 +2,17 @@
 layout: default
 title: Repository Template Catalog
 lang: en
+permalink: /index_EN/
 ---
 
 # Repository Template Catalog
 
-Documentation for the neutral base-template and profile overlays catalog.
+Documentation for the neutral base-tmpl and profile overlays catalog.
 
-- [Overview](README_EN.md)
-- [Architecture](architecture_EN.md)
-- [Development and checks](development_EN.md)
-- [Русская версия](index.md)
-
-GitHub Pages publishes this documentation only after a successful workflow from the `master` branch.
+- [Overview](../overview-en/)
+- [Architecture](../architecture_EN/)
+- [Development and checks](../development_EN/)
+- [Catalog tooling coverage](../root-coverage_EN/)
+- [First-time template adoption](../template-adoption_EN/)
+- [Hosting setup](../hosting_EN/)
+- [Catalog releases](../releases_EN/)

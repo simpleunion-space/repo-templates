@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 2,
+  "id": "net-webapp",
+  "parentProfile": "net",
+  "requiredBaseSchemaVersion": 2,
+  "requiredParentSchemaVersion": 2,
+  "requiredTokens": [
+    "PRJ_NAME",
+    "PROJECT_SLUG",
+    "DOTNET_SDK_VERSION",
+    "TARGET_FRAMEWORK"
+  ],
+  "compositionGroup": "net-components",
+  "compositionOrder": 20,
+  "packageVersions": {
+    "Microsoft.AspNetCore.Mvc.Testing": "10.0.0"
+  },
+  "composeService": {
+    "name": "web",
+    "file": "fragments/compose-service.yaml",
+    "port": "127.0.0.1:${SERVER_PORT:-8080}:8080"
+  },
+  "fragments": [
+    {
+      "source": "fragments/AGENTS.md",
+      "target": "AGENTS.md"
+    }
+  ],
+  "removePaths": [],
+  "pathRequirements": [
+    {
+      "path": "tools/docker/compose.yaml",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "src/{{PRJ_NAME}}.WebApp",
+      "kind": "directory",
+      "status": "required"
+    },
+    {
+      "path": "src/{{PRJ_NAME}}.WebApp/{{PRJ_NAME}}.WebApp.csproj",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tests/{{PRJ_NAME}}.WebApp",
+      "kind": "directory",
+      "status": "required"
+    },
+    {
+      "path": "tests/{{PRJ_NAME}}.WebApp/{{PRJ_NAME}}.WebApp.Tests.csproj",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/docker/Dockerfile.web",
+      "kind": "file",
+      "status": "required"
+    }
+  ]
+}

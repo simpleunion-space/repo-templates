@@ -1,0 +1,15 @@
+name: "{{PROJECT_SLUG}}"
+
+services:
+  site:
+    build:
+      context: ../..
+      dockerfile: tools/docker/Dockerfile.runtime
+    ports:
+      - "127.0.0.1:${DOCS_PORT:-8000}:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost/ || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 5s

@@ -1,0 +1,9 @@
+  {{COMPOSE_SERVICE_NAME}}:
+    image: "{{UNITY_EDITOR_IMAGE}}"
+    working_dir: /workspace
+    command: ["python3", "tools/scripts/run-unity.py", "tests", "{{PRJ_NAME}}", "tools/scripts/{{COMPOSE_TASK_SCRIPT}}"]
+    volumes:
+      - ../..:/workspace:ro
+      - ../../.tmp/unity/{{PRJ_NAME}}:/workspace/.tmp/unity/{{PRJ_NAME}}
+    tmpfs:
+      - /tmp:exec

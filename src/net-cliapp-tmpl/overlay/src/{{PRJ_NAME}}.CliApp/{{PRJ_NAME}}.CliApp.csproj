@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>{{PRJ_NAME}}.CliApp</AssemblyName>
+    <RootNamespace>{{PRJ_NAME}}.CliApp</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    {{CORE_PROJECT_REFERENCE}}
+  </ItemGroup>
+</Project>

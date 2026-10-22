@@ -1,0 +1,16 @@
+name: "{{PROJECT_SLUG}}"
+
+services:
+  build:
+    build:
+      context: ../..
+      dockerfile: tools/docker/Dockerfile.sdk
+      target: sdk
+    working_dir: /workspace
+    command: ["python3", "tools/scripts/build.py"]
+    environment:
+      TEMPLATE_BUILD_OUTPUT: ${TEMPLATE_BUILD_OUTPUT:-builds}
+      TEMPLATE_BUILD_CONFIGURATION: ${TEMPLATE_BUILD_CONFIGURATION:-Debug}
+    volumes:
+      - ../..:/workspace
+# {{COMPOSE_PROFILE_SERVICES}}

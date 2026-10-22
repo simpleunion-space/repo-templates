@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 2,
+  "id": "salt",
+  "parentProfile": "iac-base",
+  "requiredBaseSchemaVersion": 2,
+  "requiredParentSchemaVersion": 2,
+  "requiredTokens": [
+    "PRJ_NAME",
+    "PROJECT_SLUG"
+  ],
+  "fragments": [
+    {
+      "source": "fragments/.gitignore",
+      "target": ".gitignore"
+    },
+    {
+      "source": "fragments/AGENTS.md",
+      "target": "AGENTS.md"
+    }
+  ],
+  "removePaths": [
+    "src/modules",
+    "src/environments"
+  ],
+  "pathRequirements": [
+    {
+      "path": "src/states",
+      "kind": "directory",
+      "status": "required"
+    },
+    {
+      "path": "src/pillar",
+      "kind": "directory",
+      "status": "required"
+    },
+    {
+      "path": "tests/.gitkeep",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": ".salt-lint",
+      "kind": "file",
+      "status": "required"
+    }
+  ]
+}

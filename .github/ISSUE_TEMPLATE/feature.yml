@@ -12,7 +12,7 @@ body:
     attributes:
       label: Intended area / Предполагаемая область
       description: Name a path, skill, template, profile, generator, or documentation page. / Укажите путь, навык, шаблон, профиль, генератор или страницу документации.
-      placeholder: src/skills/example or src/python-template
+      placeholder: src/skills/example or src/python-tmpl
     validations:
       required: true
   - type: textarea

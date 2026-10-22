@@ -1,0 +1,5 @@
+FROM mcr.microsoft.com/dotnet/sdk:{{DOTNET_SDK_VERSION}} AS sdk
+RUN apt-get update && apt-get install -y --no-install-recommends git python3 && rm -rf /var/lib/apt/lists/*
+
+FROM sdk AS tests
+RUN dotnet tool install coverlet.console --tool-path /opt/coverage-tools --version 6.0.4

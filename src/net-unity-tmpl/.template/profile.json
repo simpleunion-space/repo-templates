@@ -1,0 +1,109 @@
+{
+  "schemaVersion": 2,
+  "id": "net-unity",
+  "parentProfile": "net",
+  "requiredBaseSchemaVersion": 2,
+  "requiredParentSchemaVersion": 2,
+  "compositionGroup": "net-components",
+  "compositionOrder": 70,
+  "composeTaskServiceName": "unity",
+  "composeTaskServiceFragments": {
+    "verify": "fragments/compose-verify-service.yaml",
+    "tests": "fragments/compose-tests-service.yaml",
+    "build": "fragments/compose-build-service.yaml"
+  },
+  "requiredTokens": [
+    "PRJ_NAME",
+    "PROJECT_SLUG",
+    "UNITY_VERSION"
+  ],
+  "fragments": [
+    {
+      "source": "fragments/.gitignore",
+      "target": ".gitignore"
+    },
+    {
+      "source": "fragments/.gitattributes",
+      "target": ".gitattributes"
+    },
+    {
+      "source": "fragments/.editorconfig",
+      "target": ".editorconfig"
+    },
+    {
+      "source": "fragments/AGENTS.md",
+      "target": "AGENTS.md"
+    }
+  ],
+  "removePaths": [
+    "src/.gitkeep",
+    "tests/.gitkeep"
+  ],
+  "pathRequirements": [
+    {
+      "path": "src/{{PRJ_NAME}}",
+      "kind": "directory",
+      "status": "required"
+    },
+    {
+      "path": "src/{{PRJ_NAME}}/Assets",
+      "kind": "directory",
+      "status": "required"
+    },
+    {
+      "path": "src/{{PRJ_NAME}}/Packages",
+      "kind": "directory",
+      "status": "required"
+    },
+    {
+      "path": "src/{{PRJ_NAME}}/ProjectSettings",
+      "kind": "directory",
+      "status": "required"
+    },
+    {
+      "path": "tests/{{PRJ_NAME}}",
+      "kind": "directory",
+      "status": "required"
+    },
+    {
+      "path": "tests/{{PRJ_NAME}}/unity-runner.json",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/scripts/verify-unity.py",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/scripts/build-unity.py",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/scripts/tests-unity.py",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/scripts/verify-unity-results.py",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/scripts/compose_environment.py",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/scripts/run-unity.py",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/scripts/unity_project.py",
+      "kind": "file",
+      "status": "required"
+    }
+  ]
+}

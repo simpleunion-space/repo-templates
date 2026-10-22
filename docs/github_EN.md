@@ -1,3 +1,8 @@
+---
+title: "GitHub: catalog publication"
+lang: en
+---
+
 # GitHub: catalog publication
 
 The GitHub configuration belongs only to the `repo-template` root. Generators do not copy `.github` into repositories they create.
@@ -8,17 +13,17 @@ keeps its documented `docs/_config.yml` name.
 
 ## Pages
 
-Select **GitHub Actions** as the GitHub Pages publishing source. The `Documentation Pages` workflow builds and deploys `docs/` from `master` or by manual dispatch; pull requests have no automatic workflow.
+Select **GitHub Actions** as the GitHub Pages publishing source. The `Documentation Pages` workflow builds and deploys `docs/` from the repository’s default branch or by manual dispatch; pull requests have no automatic workflow.
 
 ## Release
 
-Pushing a complete SemVer `vX.Y.Z` tag, including prerelease and build metadata, runs catalog Compose checks. The workflow creates or resumes a draft GitHub Release with a `repo-templates-<tag>.tar.gz` archive, creates a provenance attestation, and publishes the Release after uploading the archive. After a release, verify the downloaded file with:
+Pushing an annotated SemVer `vX.Y.Z` tag, including prerelease and build metadata, runs catalog Compose checks. The workflow generates a provenance attestation and publishes the GitHub Release after uploading `repo-templates-vX.Y.Z.tar.gz` and `SHA256SUMS`. Use the command below to verify the downloaded archive.
 
 ```powershell
 gh attestation verify repo-templates-vX.Y.Z.tar.gz --repo simpleunion-space/repo-templates --signer-workflow simpleunion-space/repo-templates/.github/workflows/release.yaml
 ```
 
-A rerun can continue only a draft release; a published release is never changed.
+A rerun uploads missing files to the draft or verifies the published files. [Catalog releases](../releases_EN/)
 
 ## Pull request
 

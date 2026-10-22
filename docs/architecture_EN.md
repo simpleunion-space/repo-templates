@@ -1,56 +1,303 @@
+---
+title: "Catalog Architecture"
+lang: en
+---
+
 # Catalog Architecture
 
-Templates are stored in `src`. Profiles inherit through `base → net → net-cliapp|net-workerapp|net-webapp|net-desktopapp` and `base → iac-base → ansible|salt`; `python` and `unity` inherit directly from `base`. A child profile's overlay, fragments, and removals are applied after its parent.
+Templates live under `src` and form this profile tree:
 
-Every generated repository contains `{{PROJECT_NAME}}.code-workspace` at its root. Base supplies common recommendations and derived-path exclusions, while a profile adds only stack-specific extensions. The .NET solution `{{PROJECT_NAME}}.slnx` is at the root and its projects point to `src/` and `tests/`.
+```text
+base
+├── net
+│   ├── net-library
+│   ├── net-cliapp
+│   ├── net-apiapp
+│   ├── net-webapp
+│   ├── net-workerapp
+│   ├── net-desktopapp
+│   └── net-unity
+├── python
+│   ├── python-library
+│   ├── python-cliapp
+│   ├── python-apiapp
+│   ├── python-webapp
+│   └── python-workerapp
+├── mkdocs-site
+├── roadmap
+└── iac-base
+    ├── ansible
+    └── salt
+```
 
-PowerShell is used on Windows and Bash on Linux and macOS; both generators are in `make`. Each first composes, transforms, and validates the tree in a private temporary directory, then publishes it once to an empty destination without renaming or overwriting public files. Schema v2 manifests contain `pathRequirements`: `src`, `make`, `tests`, and `tools` are required, while `docs`, `build`, and `tools/docker/compose.yaml` are optional. Files inherit the status of their nearest marked directory, and an exact file rule can override it. .NET, Python, and Unity have matching src/tests components; IaC, Ansible, and Salt retain an empty `tests/.gitkeep`. `build/<component>` is required only for .NET, Python, and Unity. This rule applies to generated repositories: the catalog itself has one `tests/test_templates.py` file that validates every profile and does not mirror `src`. `verify` checks the template contract, `build` builds the project, and `tests` runs project tests and linters. The containerized Python test compares both generator outputs, including a host bind mount. Root `.github` is a separate GitHub integration for this catalog and is never copied by generators into generated repositories.
+`net` is the shared .NET 10 foundation: SDK, common settings, central package management, and a solution without components. Any .NET components can be selected together. `net-library` creates `*.Core`; applications receive a `ProjectReference` only when the library is explicitly selected. `net-unity` uses the Unity Editor and does not automatically reference the library.
 
-Only `net-workerapp` and `net-webapp` intentionally create a Compose runtime. Worker runs without ports and is healthy while its main process is live; WebApp publishes `/health` on `${SERVER_PORT:-8080}`. CLI, library, Avalonia, Python, Unity, and IaC do not receive a placeholder runtime Compose file.
+`python` provides pytest, Ruff, and container scripts without a component. Each child profile creates its own project with a `pyproject.toml`, tests, and separate `builds/<component>/<config>` output. Python components can be combined freely. When `python-library` is selected with an application, the generator adds the library import, and test/runtime containers install both local projects. An application without the library remains standalone.
 
-## Extending verify/build/tests in a profile
+Make accepts `PROFILE` and comma-separated `WITH_PROFILES`. Shared parent chains are applied once, and `net` or `python` may be selected explicitly with their child profiles. Incompatible or repeated selections, file conflicts, NuGet version conflicts, and duplicate Compose services fail before publication.
 
-`base-template` provides technology-neutral placeholders:
-`tools/scripts/verify.sh` fully delegates to the shared
-`verify-template.sh` (profiles never override it -- it is the same file
-for everyone and checks only the universal base contract: required
-paths, no unresolved `{{ }}` tokens, clean git-diff whitespace), while
-`build.sh`/`tests.sh` are no-op placeholders ("This profile has no
-build step." / "...no project test suite.").
+Profiles inherit through `parentProfile`. Overlays and fragments apply after their parent. The generator saves the resolved `pathRequirements` in `templates.json` under `contract.pathRequirements` for standalone verification. `builds/` and `reports/` are created by running commands.
 
-A profile **fully replaces** `tools/scripts/{verify,build,tests}.sh`
-with its own overlay version (and optionally `tools/docker/*.yaml` if
-the stack needs a different image) -- this is a plain file overwrite,
-not code inheritance. The one hard rule: a profile's own `verify.sh`
-must call `sh tools/scripts/verify-template.sh` first, before adding
-any stack-specific checks of its own.
+## Catalog and generated repository layout
 
-A fully worked-out inheritance chain -- `base → net → net-cliapp`:
-- `net-template` replaces all three scripts with .NET versions (`dotnet
-  restore`/`build`/`test`/`format`), and adds `Directory.Build.props`,
-  `Directory.Packages.props`, `global.json`, its own `.slnx`, and the
-  shared `{{PROJECT_NAME}}.Core` component.
-- `net-cliapp-template` (a child profile of `net`) leaves
-  `tools/docker/*.yaml` alone -- it uses the files inherited from `net`
-  -- but again replaces `verify.sh`/`build.sh`/`tests.sh`: they now also
-  check/build the new `{{PROJECT_NAME}}.CliApp` component, and
-  `tests.sh` additionally smoke-runs the built app (`dotnet run ... |
-  grep -Fx "{{PROJECT_NAME}}"`).
+```text
+repo-template/
+├── VERSION, pyproject.toml  # catalog version and tool dependencies
+├── README*, AGENTS*, CODESTYLE*, repo-template.code-workspace  # commands, guidelines, and workspace
+├── .gitignore, .dockerignore, .editorconfig, .gitattributes, .yamllint  # Git, Docker, editor, and YAML settings
+├── .github/{workflows/,ISSUE_TEMPLATE/,PULL_REQUEST_TEMPLATE.md}  # Pages, releases, issue forms, and PR template
+├── docs/  # architecture, guides, and Jekyll configuration
+├── make/{Makefile,common.mk}  # catalog targets and common task definitions
+├── src/<profile>-tmpl/  # source files for the profiles below
+├── tests/  # generation, update, build, and profile regression tests
+├── tools/{generators/,build_catalog.py}  # generation, SemVer updates, and archive packaging
+├── tools/docker/{Dockerfile,verify.yaml,build.yaml,tests.yaml,compose.yaml}  # catalog containers and tasks
+└── tools/scripts/  # containers, verification, builds, tests, and releases
+```
 
-The remaining profiles (`net-workerapp`, `net-webapp`, `net-desktopapp`, `python`,
-`unity`, `iac-base`, `ansible`, `salt`) follow the same pattern --
-overlay replaces all three scripts, `verify.sh` calls
-`verify-template.sh` first -- this is not spelled out per profile here
-since the rule is identical for all of them.
+`base-tmpl/.template/template.json` defines the shared contract. For every other profile, `.template/profile.json` defines inheritance, required paths, and removals. `overlay/` supplies project files and `fragments/` merge into shared files and Compose. The generator writes `templates.json` at the project root.
 
-The generator produces a repository from only one profile at a time.
-Combining two sibling profiles in one repository (for example
-`net-desktopapp` and `net-cliapp` in a shared `.slnx` solution with
-shared `Core`/`Adapters` projects) is a supported but fully manual pattern:
-both profiles' overlays are carried into the repository by hand (the second
-one merged by hand into the existing `.slnx`, `Directory.Packages.props`,
-and `tools/scripts/*`), and no generator or catalog test verifies such a
-repository automatically when the source profiles change. Maintain a
-`.template-sync.json` file in such a repository (see AGENTS_EN.md) and
-manually re-check the merge after any change to `net-template`,
-`net-desktopapp-template`, or `net-cliapp-template`.
+`build` writes `builds/<component>/<config>/` for applicable builds (`catalog` and `site` in the catalog). `verify`, `build`, and `tests` write `reports/<check>/<run>/report.md`. The updater saves plans under `.tmp/template-update/` and Markdown under `reports/template-update/` in the project being updated. Tests and profile tools use `.tmp/` for temporary data, coverage, and logs.
+
+Paths are relative to the generated repository. Each profile inherits its parent tree and lists files it adds or replaces. Removals follow the tree. `<name>` is the project name, and `<package>` is its Python slug with underscores. Named generation uses the selected component names in paths.
+
+### `base`
+
+```text
+<repo>/
+├── README*, AGENTS*, CODESTYLE*, <name>.code-workspace  # guides and workspace
+├── .gitignore, .dockerignore, .editorconfig, .gitattributes  # ignore rules and file formatting
+├── templates.json  # applied profiles, version, inputs, and verify contract
+├── docs/{README*,development*}.md  # shared documentation
+├── make/{Makefile,common.mk}  # public targets and recipes
+├── {src,tests}/.gitkeep  # empty source and test directories
+├── tools/docker/{Dockerfile,verify.yaml,tests.yaml}  # image and basic check tasks
+├── tools/scripts/{verify_template,verify,tests,run_compose}.py  # local verification, basic tests, and reports
+└── tools/coverage/gate.py  # Cobertura coverage thresholds
+```
+
+### `net`
+
+```text
+net ← base
+├── <name>.slnx, global.json, Directory.Build.props, Directory.Packages.props  # solution, SDK, and shared NuGet settings
+├── .gitignore, .dockerignore, <name>.code-workspace, docs/{profile*,make-contract*,coverage}.md  # .NET workspace and profile documentation
+├── tools/docker/{Dockerfile.sdk,verify.yaml,build.yaml,tests.yaml}  # SDK and verify, build, and test tasks
+├── tools/scripts/{verify,build,tests}.py  # .NET tasks
+└── tools/coverage/{policy.json,gate.py,run.py,merge.py,cli_smoke.py,cli_target.py}  # policy and collection for unit and smoke coverage
+```
+
+### `net-library`
+
+```text
+net-library ← net
+├── docs/profiles/net-library*.md  # profile guide
+├── src/<name>.Core/{<name>.Core.csproj,TemplateMarker.cs}  # shared library
+└── tests/<name>.Core/{<name>.Core.Tests.csproj,TemplateIntegrityTests.cs}  # library xUnit test
+```
+
+Removes `src/.gitkeep`, `tests/.gitkeep`.
+
+### `net-cliapp`
+
+```text
+net-cliapp ← net
+├── docs/profiles/net-cliapp*.md  # profile guide
+├── src/<name>.CliApp/{<name>.CliApp.csproj,Program.cs}  # console application and entry point
+├── tests/<name>.CliApp/{<name>.CliApp.Tests.csproj,ProgramTests.cs}  # message xUnit test
+└── tools/coverage/policy.json  # CLI registration for a Coverlet smoke test
+```
+
+### `net-apiapp`
+
+```text
+net-apiapp ← net
+├── docs/profiles/net-apiapp*.md  # profile guide
+├── src/<api>/{<api>.csproj,Program.cs}  # HTTP API, defaults to <name>.Api
+├── tests/<api>/{<api>.Tests.csproj,HealthEndpointTests.cs}  # /health integration test
+└── tools/docker/{Dockerfile.api,compose.yaml}  # API runtime image and Compose service
+```
+
+Removes `src/.gitkeep`, `tests/.gitkeep`.
+
+### `net-webapp`
+
+```text
+net-webapp ← net
+├── docs/profiles/net-webapp*.md  # profile guide
+├── src/<name>.WebApp/{<name>.WebApp.csproj,Program.cs,Pages/Index.cshtml*}  # Razor Pages and HTML page
+├── tests/<name>.WebApp/{<name>.WebApp.Tests.csproj,HealthEndpointTests.cs}  # /health integration test
+└── tools/docker/{Dockerfile.web,compose.yaml}  # Web runtime image and Compose service
+```
+
+### `net-workerapp`
+
+```text
+net-workerapp ← net
+├── docs/profiles/net-workerapp*.md  # profile guide
+├── src/<worker>/{<worker>.csproj,Program.cs,Worker.cs}  # background process, defaults to <name>.WorkerApp
+├── tests/<worker>/{<worker>.Tests.csproj,WorkerTests.cs}  # start and cancellation test
+└── tools/docker/{Dockerfile.worker,compose.yaml}  # Worker runtime image and Compose service
+```
+
+### `net-desktopapp`
+
+```text
+net-desktopapp ← net
+├── docs/profiles/net-desktopapp*.md  # profile guide
+├── src/<name>.DesktopApp/{<name>.DesktopApp.csproj,Program.cs,ApplicationIdentity.cs,App.axaml*,MainWindow.axaml*}  # Avalonia, application window, and identity
+└── tests/<name>.DesktopApp/{<name>.DesktopApp.Tests.csproj,ApplicationIdentityTests.cs,MarkupTests.cs}  # identity and headless markup tests
+```
+
+### `net-unity`
+
+```text
+net-unity ← net
+├── docs/profiles/net-unity*.md  # profile guide
+├── .gitignore, <name>.code-workspace  # Unity workspace
+├── src/<name>/Assets/<name>/{Editor/,Runtime/,Scenes/,Tests/}  # Editor build, code, bootstrap scene, and EditMode test
+├── src/<name>/{Packages/manifest.json,ProjectSettings/ProjectVersion.txt}  # dependencies and Editor version
+├── tests/<name>/unity-runner.json  # Editor test configuration
+├── tools/docker/{verify,build,tests}.yaml  # additional Compose services for Unity
+└── tools/scripts/{verify-unity,build-unity,tests-unity,verify-unity-results,compose_environment,run-unity,unity_project}.py  # checks, license lookup and activation, and project isolation
+```
+
+Removes `src/.gitkeep`, `tests/.gitkeep`.
+
+### `python`
+
+```text
+python ← base
+├── pyproject.toml, .gitignore, .dockerignore, <name>.code-workspace  # Ruff, pytest, and IDE settings
+├── docs/{profiles/python*,make-contract*,coverage}.md  # profile, commands, and coverage
+├── tools/docker/{Dockerfile,verify.yaml,build.yaml,tests.yaml}  # Python image and tasks
+├── tools/scripts/{verify,build,tests,install_runtime}.py  # verify, packaging, tests, and installation
+└── tools/coverage/{.coveragerc,policy.json,gate.py,run.py,pytest_plugin.py}  # pytest coverage configuration and checks
+```
+
+### `python-library`
+
+```text
+python-library ← python
+├── docs/profiles/python-library*.md  # profile guide
+├── src/library/{README_EN.md,pyproject.toml,src/<package>_library/__init__.py}  # shared library package
+└── tests/library/test_library.py  # library test
+```
+
+Removes `src/.gitkeep`, `tests/.gitkeep`.
+
+### `python-cliapp`
+
+```text
+python-cliapp ← python
+├── docs/profiles/python-cliapp*.md  # profile guide
+├── src/cliapp/{README_EN.md,pyproject.toml,src/<package>_cli/}  # package and Typer entry point
+└── tests/cliapp/test_cliapp.py  # CLI test
+```
+
+Removes `src/.gitkeep`, `tests/.gitkeep`.
+
+### `python-apiapp`
+
+```text
+python-apiapp ← python
+├── docs/profiles/python-apiapp*.md  # profile guide
+├── src/apiapp/{README_EN.md,pyproject.toml,src/<package>_api/}  # Django REST API package, settings, and routes
+├── tests/apiapp/test_apiapp.py  # API route test
+└── tools/docker/{Dockerfile.api,compose.yaml}  # API runtime image and Compose service
+```
+
+Removes `src/.gitkeep`, `tests/.gitkeep`.
+
+### `python-webapp`
+
+```text
+python-webapp ← python
+├── docs/profiles/python-webapp*.md  # profile guide
+├── src/webapp/{README_EN.md,pyproject.toml,src/<package>_web/}  # Django Web, routes, and HTML template
+├── tests/webapp/test_webapp.py  # HTML response test
+└── tools/docker/{Dockerfile.web,compose.yaml}  # Web runtime image and Compose service
+```
+
+Removes `src/.gitkeep`, `tests/.gitkeep`.
+
+### `python-workerapp`
+
+```text
+python-workerapp ← python
+├── docs/profiles/python-workerapp*.md  # profile guide
+├── src/workerapp/{README_EN.md,pyproject.toml,src/<package>_worker/}  # package and background loop
+├── tests/workerapp/test_workerapp.py  # shutdown test
+└── tools/docker/{Dockerfile.worker,compose.yaml}  # Worker runtime image and Compose service
+```
+
+Removes `src/.gitkeep`, `tests/.gitkeep`.
+
+### `mkdocs-site`
+
+```text
+mkdocs-site ← base
+├── mkdocs.yml, requirements.txt, .dockerignore, src/site/{index.md,index_EN.md}  # site configuration and pages
+├── docs/{make-contract*,profile*}.md, tests/test_site.py  # guide and strict build test
+├── tools/docker/{Dockerfile,Dockerfile.runtime,verify.yaml,build.yaml,tests.yaml,compose.yaml}  # builder image and Nginx preview
+└── tools/scripts/{verify,build,tests}.py  # layout check, site build, and tests
+```
+
+Removes `src/.gitkeep`, `tests/.gitkeep`.
+
+### `roadmap`
+
+```text
+roadmap ← base
+├── AGENTS.md, docs/{profile,development*}.md  # planning guidelines and documentation
+├── tests/{test_roadmap,test_roadmap_extra,test_coverage_gate}.py  # link, anchor, and coverage tests
+├── tools/docker/{Dockerfile,tests.yaml}  # validator image and test task
+└── tools/scripts/{verify,tests,check-roadmap,check_coverage}.py  # document checks and coverage thresholds
+```
+
+Removes `tests/.gitkeep`.
+
+### `iac-base`
+
+```text
+iac-base ← base
+├── .gitignore, docs/{profile,profile_EN}.md  # IaC structure
+└── src/{environments,modules}/.gitkeep  # environment and module scaffold
+```
+
+Removes `src/.gitkeep`.
+
+### `ansible`
+
+```text
+ansible ← iac-base
+├── .ansible-lint, .gitignore, <name>.code-workspace  # linter and editor settings
+├── docs/{profile*,local-vm-contract*}.md  # profile and optional Local VM
+├── src/{inventories,playbooks,roles}/.gitkeep  # inventory, playbook, and role scaffold
+├── tools/docker/{Dockerfile,verify.yaml,tests.yaml}  # Ansible tooling image and checks
+└── tools/scripts/{verify,tests}.py  # layout, unittest, and ansible-lint
+```
+
+Removes `src/environments/`, `src/modules/`.
+
+### `salt`
+
+```text
+salt ← iac-base
+├── .salt-lint, .gitignore, docs/{profile,profile_EN}.md  # linter rules and documentation
+├── src/{pillar,states}/.gitkeep  # Salt pillar and state scaffold
+├── tools/docker/{Dockerfile,verify.yaml,tests.yaml}  # Salt tooling image and checks
+└── tools/scripts/{verify,tests}.py  # layout, unittest, and salt-lint
+```
+
+Removes `src/environments/`, `src/modules/`.
+
+.NET and Python components have separate directories under `src/` and `tests/`; `builds/<component>/<config>` is created as components are built. `net` and `python` remain project-free foundations without children. MkDocs checks the site structure; Ansible and Salt run Python unit tests alongside their linters and perform no infrastructure operations.
+
+Runtime Compose is assembled from all selected profile service fragments. .NET API, Web, and Worker share one stack; Unity adds separate verify/build/tests services to the .NET tasks. Python API, Web, and Worker also share one stack, with each service running its own component. API and Web expose `/health`; Worker checks process liveness. Django scaffolds contain no models or migrations and use no external database. MkDocs provides a separate Nginx preview. CLI, libraries, Avalonia, and IaC do not receive a placeholder runtime Compose; Avalonia GUI apps run on the host.
+
+Template Compose files use `PROJECT_SLUG` as the default project name. Repositories with the same slug can be isolated with `COMPOSE_PROJECT_NAME` or the `docker compose -p` option.
+
+`base-tmpl` supplies the shared Make targets. Profile `verify.py`, `build.py`, and `tests.py` process generated components. The `build` target applies when a profile Compose file or a file selected through `BUILD_COMPOSE_FILE` exists. The shared runner starts services and writes reports for `verify`, `build`, and `tests`. The `up/down` targets call Compose directly. Root `.github`, `.gitlab`, `.gitlab-ci.yml`, Jekyll documentation, and expanded Compose tooling belong to the catalog. [Python tools](../tools_EN/)
+
+Russian documentation is required. English documentation is optional. Unity containers use a compatible Editor image and Unity Personal. Set `UNITY_LICENSE_FILE` for an explicit ULF path. Native Unity builds use an installed Editor. iOS requires macOS and Xcode.

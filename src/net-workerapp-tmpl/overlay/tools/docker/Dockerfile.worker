@@ -1,0 +1,16 @@
+FROM mcr.microsoft.com/dotnet/sdk:{{DOTNET_SDK_VERSION}} AS build
+
+WORKDIR /src
+COPY . .
+RUN dotnet restore "{{PRJ_NAME}}.slnx"
+RUN dotnet publish "src/{{WORKERAPP_NAME}}/{{WORKERAPP_NAME}}.csproj" \
+    --configuration Release \
+    --no-restore \
+    --output /out
+
+FROM mcr.microsoft.com/dotnet/runtime:{{DOTNET_RUNTIME_VERSION}}
+
+WORKDIR /app
+COPY --from=build /out/ .
+
+ENTRYPOINT ["dotnet", "{{WORKERAPP_NAME}}.dll"]

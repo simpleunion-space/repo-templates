@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 2,
+  "id": "roadmap",
+  "parentProfile": "base",
+  "requiredBaseSchemaVersion": 2,
+  "requiredParentSchemaVersion": 2,
+  "requiredTokens": [
+    "PRJ_NAME",
+    "PROJECT_SLUG"
+  ],
+  "fragments": [
+    {
+      "source": "fragments/AGENTS.md",
+      "target": "AGENTS.md"
+    }
+  ],
+  "removePaths": [
+    "tests/.gitkeep"
+  ],
+  "pathRequirements": [
+    {
+      "path": "tests/test_roadmap.py",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/scripts/check-roadmap.py",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tests/test_coverage_gate.py",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/scripts/check_coverage.py",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "docs/profile.md",
+      "kind": "file",
+      "status": "required"
+    }
+  ]
+}

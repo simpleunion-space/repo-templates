@@ -14,61 +14,34 @@ permissions:
 jobs:
   release:
     name: Build and publish catalog release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
     env:
+      CONFIG: Release
       RELEASE_TAG: ${{ github.ref_name }}
+      RELEASE_COMMIT: ${{ github.sha }}
     steps:
       - name: Check out release tooling
         uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      - name: Validate release tag
-        shell: bash
-        run: |
-          set -euo pipefail
-          semver_tag_pattern='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*))?(\+([0-9A-Za-z-]+)(\.[0-9A-Za-z-]+)*)?$'
-          [[ "$RELEASE_TAG" =~ $semver_tag_pattern ]]
-      - name: Resolve immutable source
-        id: source
-        shell: bash
-        run: |
-          set -euo pipefail
-          commit="$(git rev-parse "$RELEASE_TAG^{commit}")"
-          git cat-file -e "$commit^{tree}"
-          printf 'tag=%s\n' "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
+      - name: Validate tag and resolve immutable source
+        run: python3 -m tools.scripts.release_workflow source
       - name: Verify catalog
-        run: docker compose -f tools/docker/verify.yaml run --rm verify
+        run: make -f make/Makefile verify
       - name: Run catalog tests
-        run: docker compose -f tools/docker/tests.yaml run --rm tests
+        run: make -f make/Makefile tests
       - name: Build local catalog artifacts
-        run: docker compose -f tools/docker/build.yaml run --rm build
-      - name: Create or resume draft release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          if gh release view "${{ steps.source.outputs.tag }}" --json isDraft --jq '.isDraft' >/tmp/release-draft 2>/dev/null; then
-            test "$(cat /tmp/release-draft)" = true || {
-              printf '%s\n' "Release ${{ steps.source.outputs.tag }} is already published." >&2
-              exit 1
-            }
-          else
-            gh release create "${{ steps.source.outputs.tag }}" --draft --generate-notes --title "${{ steps.source.outputs.tag }}"
-          fi
+        run: make -f make/Makefile build CONFIG=Release
       - name: Create deterministic release archive
-        run: |
-          mkdir -p release-assets
-          git archive --format=tar.gz --prefix="repo-templates-${{ steps.source.outputs.tag }}/" --output="release-assets/repo-templates-${{ steps.source.outputs.tag }}.tar.gz" "${{ steps.source.outputs.commit }}"
+        run: python3 -m tools.scripts.release_workflow archive
       - name: Attest release archive
         uses: actions/attest@v4
         with:
           subject-path: "release-assets/*"
-      - name: Upload release archive
+      - name: Upload and publish verified assets
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ steps.source.outputs.tag }}" release-assets/* --clobber
-      - name: Publish release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release edit "${{ steps.source.outputs.tag }}" --draft=false
+        run: python3 -m tools.scripts.release_workflow publish --host github

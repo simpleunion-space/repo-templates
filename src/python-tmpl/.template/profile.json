@@ -1,0 +1,86 @@
+{
+  "schemaVersion": 2,
+  "id": "python",
+  "parentProfile": "base",
+  "requiredBaseSchemaVersion": 2,
+  "requiredParentSchemaVersion": 2,
+  "requiredTokens": [
+    "PRJ_NAME",
+    "PROJECT_SLUG",
+    "PYTHON_PACKAGE",
+    "PYTHON_VERSION"
+  ],
+  "fragments": [
+    {
+      "source": "fragments/.gitignore",
+      "target": ".gitignore"
+    },
+    {
+      "source": "fragments/.editorconfig",
+      "target": ".editorconfig"
+    },
+    {
+      "source": "fragments/.dockerignore",
+      "target": ".dockerignore"
+    },
+    {
+      "source": "fragments/AGENTS.md",
+      "target": "AGENTS.md"
+    }
+  ],
+  "removePaths": [],
+  "pathRequirements": [
+    {
+      "path": "tools/scripts/build.py",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/docker/build.yaml",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/coverage/gate.py",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/coverage/run.py",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/coverage/policy.json",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/coverage/.coveragerc",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/coverage/pytest_plugin.py",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "docs/coverage.md",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "pyproject.toml",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/scripts/install_runtime.py",
+      "kind": "file",
+      "status": "required"
+    }
+  ],
+  "compositionGroup": "python-components",
+  "compositionOrder": 0
+}

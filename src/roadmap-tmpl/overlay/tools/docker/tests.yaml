@@ -1,0 +1,15 @@
+name: "{{PROJECT_SLUG}}"
+services:
+  tests:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    working_dir: /workspace
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      TMPDIR: /worktmp
+    command: ["python", "tools/scripts/tests.py"]
+    volumes:
+      - ../..:/workspace:ro
+    tmpfs:
+      - /worktmp:mode=1777

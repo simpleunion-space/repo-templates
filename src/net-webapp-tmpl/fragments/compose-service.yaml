@@ -1,0 +1,10 @@
+  {{COMPOSE_SERVICE_NAME}}:
+    build:
+      context: ../..
+      dockerfile: tools/docker/{{COMPOSE_DOCKERFILE}}
+{{COMPOSE_PORTS}}    healthcheck:
+      test: ["CMD-SHELL", "curl --fail --silent http://localhost:8080/health || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 5s

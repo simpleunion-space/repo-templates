@@ -1,0 +1,8 @@
+  {{COMPOSE_SERVICE_NAME}}:
+    build:
+      context: ../..
+      dockerfile: tools/docker/Dockerfile
+    working_dir: /workspace
+    command: ["python3", "tools/scripts/{{COMPOSE_TASK_SCRIPT}}"]
+    volumes:
+      - ../..:/workspace:ro

@@ -1,0 +1,14 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "{{PYTHON_PACKAGE}}-workerapp"
+version = "0.1.0"
+description = "Long-running Python worker that handles graceful termination without a queue."
+readme = "README_EN.md"
+requires-python = ">={{PYTHON_VERSION}}"
+dependencies = []
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/{{PYTHON_PACKAGE}}_worker"]

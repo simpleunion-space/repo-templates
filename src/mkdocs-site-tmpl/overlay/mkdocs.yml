@@ -1,0 +1,15 @@
+site_name: "{{PRJ_NAME}}"
+site_dir: builds/site/debug
+docs_dir: src/site
+use_directory_urls: false
+strict: true
+
+theme:
+  name: material
+
+plugins:
+  - search
+
+nav:
+  - Home: index.md
+  - Home (English): index_EN.md

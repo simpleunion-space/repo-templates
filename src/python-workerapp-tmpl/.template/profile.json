@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 2,
+  "id": "python-workerapp",
+  "parentProfile": "python",
+  "requiredBaseSchemaVersion": 2,
+  "requiredParentSchemaVersion": 2,
+  "compositionGroup": "python-components",
+  "compositionOrder": 50,
+  "requiredTokens": [
+    "PRJ_NAME",
+    "PROJECT_SLUG",
+    "PYTHON_PACKAGE",
+    "PYTHON_VERSION"
+  ],
+  "removePaths": [
+    "src/.gitkeep",
+    "tests/.gitkeep"
+  ],
+  "pathRequirements": [
+    {
+      "path": "tests/workerapp",
+      "kind": "directory",
+      "status": "required"
+    },
+    {
+      "path": "tools/docker/compose.yaml",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "src/workerapp",
+      "kind": "directory",
+      "status": "required"
+    },
+    {
+      "path": "src/workerapp/pyproject.toml",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/docker/Dockerfile.worker",
+      "kind": "file",
+      "status": "required"
+    }
+  ],
+  "composeService": {
+    "name": "worker",
+    "file": "fragments/compose-service.yaml"
+  },
+  "fragments": [
+    {
+      "source": "fragments/AGENTS.md",
+      "target": "AGENTS.md"
+    }
+  ]
+}

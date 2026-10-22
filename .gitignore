@@ -27,12 +27,8 @@ Desktop.ini
 *.bak
 *.tmp
 *.log
-coverage/
-build/*
-!build/.gitkeep
-!build/*/
-!build/*/.gitkeep
-
-# Root catalog local build outputs
-/build/catalog/
-/build/site/
+/coverage/
+/builds/
+/reports/
+__pycache__
+/build/

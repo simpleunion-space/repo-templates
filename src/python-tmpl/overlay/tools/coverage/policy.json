@@ -1,0 +1,6 @@
+{
+  "include": ["src/**/*.py"],
+  "exclude": [],
+  "line_min": 50,
+  "branch_min": 50
+}

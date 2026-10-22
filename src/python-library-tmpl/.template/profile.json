@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 2,
+  "id": "python-library",
+  "parentProfile": "python",
+  "requiredBaseSchemaVersion": 2,
+  "requiredParentSchemaVersion": 2,
+  "compositionGroup": "python-components",
+  "compositionOrder": 10,
+  "requiredTokens": [
+    "PRJ_NAME",
+    "PROJECT_SLUG",
+    "PYTHON_PACKAGE",
+    "PYTHON_VERSION"
+  ],
+  "removePaths": [
+    "src/.gitkeep",
+    "tests/.gitkeep"
+  ],
+  "pathRequirements": [
+    {
+      "path": "tests/library",
+      "kind": "directory",
+      "status": "required"
+    },
+    {
+      "path": "src/library",
+      "kind": "directory",
+      "status": "required"
+    },
+    {
+      "path": "src/library/pyproject.toml",
+      "kind": "file",
+      "status": "required"
+    }
+  ],
+  "fragments": [
+    {
+      "source": "fragments/AGENTS.md",
+      "target": "AGENTS.md"
+    }
+  ]
+}

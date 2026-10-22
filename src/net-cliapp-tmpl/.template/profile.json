@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 2,
+  "id": "net-cliapp",
+  "parentProfile": "net",
+  "requiredBaseSchemaVersion": 2,
+  "requiredParentSchemaVersion": 2,
+  "compositionGroup": "net-components",
+  "compositionOrder": 15,
+  "requiredTokens": [
+    "PRJ_NAME",
+    "PROJECT_SLUG",
+    "DOTNET_SDK_VERSION",
+    "TARGET_FRAMEWORK"
+  ],
+  "packageVersions": {},
+  "fragments": [
+    {
+      "source": "fragments/AGENTS.md",
+      "target": "AGENTS.md"
+    }
+  ],
+  "removePaths": [],
+  "pathRequirements": [
+    {
+      "path": "src/{{PRJ_NAME}}.CliApp",
+      "kind": "directory",
+      "status": "required"
+    },
+    {
+      "path": "src/{{PRJ_NAME}}.CliApp/{{PRJ_NAME}}.CliApp.csproj",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tests/{{PRJ_NAME}}.CliApp",
+      "kind": "directory",
+      "status": "required"
+    },
+    {
+      "path": "tests/{{PRJ_NAME}}.CliApp/{{PRJ_NAME}}.CliApp.Tests.csproj",
+      "kind": "file",
+      "status": "required"
+    }
+  ]
+}

@@ -8,7 +8,7 @@
     "files.exclude": {
       "**/.cache": true,
       "**/bin": true,
-      "**/build": true,
+      "**/builds": true,
       "**/Library": true,
       "**/Logs": true,
       "**/obj": true,
@@ -17,7 +17,7 @@
     "search.exclude": {
       "**/.cache": true,
       "**/bin": true,
-      "**/build": true,
+      "**/builds": true,
       "**/Library": true,
       "**/Logs": true,
       "**/obj": true,
@@ -26,7 +26,7 @@
     "files.watcherExclude": {
       "**/.cache/**": true,
       "**/bin/**": true,
-      "**/build/**": true,
+      "**/builds/**": true,
       "**/Library/**": true,
       "**/Logs/**": true,
       "**/obj/**": true,

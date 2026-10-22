@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 2,
+  "id": "python-webapp",
+  "parentProfile": "python",
+  "requiredBaseSchemaVersion": 2,
+  "requiredParentSchemaVersion": 2,
+  "compositionGroup": "python-components",
+  "compositionOrder": 40,
+  "requiredTokens": [
+    "PRJ_NAME",
+    "PROJECT_SLUG",
+    "PYTHON_PACKAGE",
+    "PYTHON_VERSION"
+  ],
+  "removePaths": [
+    "src/.gitkeep",
+    "tests/.gitkeep"
+  ],
+  "pathRequirements": [
+    {
+      "path": "tests/webapp",
+      "kind": "directory",
+      "status": "required"
+    },
+    {
+      "path": "tools/docker/compose.yaml",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "src/webapp",
+      "kind": "directory",
+      "status": "required"
+    },
+    {
+      "path": "src/webapp/pyproject.toml",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/docker/Dockerfile.web",
+      "kind": "file",
+      "status": "required"
+    }
+  ],
+  "composeService": {
+    "name": "web",
+    "file": "fragments/compose-service.yaml",
+    "port": "127.0.0.1:${SERVER_PORT:-8080}:8080"
+  },
+  "fragments": [
+    {
+      "source": "fragments/AGENTS.md",
+      "target": "AGENTS.md"
+    }
+  ]
+}

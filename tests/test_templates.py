@@ -1,39 +1,62 @@
+"""Check catalog structure, profile composition and generated contracts."""
+
 import hashlib
+import itertools
 import json
 import os
+import re
+import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
+import tomllib
 import unittest
 import uuid
 from pathlib import Path
+from unittest.mock import patch
+
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src"
-POWERSHELL_GENERATOR = ROOT / "make" / "New-RepositoryFromTemplate.ps1"
-BASH_GENERATOR = ROOT / "make" / "New-RepositoryFromTemplate.sh"
+GENERATOR = ROOT / "tools/generators/generate_repository.py"
 PROFILES = (
     "base",
     "net",
+    "net-library",
     "net-cliapp",
-    "net-workerapp",
+    "net-apiapp",
     "net-webapp",
+    "net-workerapp",
     "net-desktopapp",
+    "net-unity",
+    "mkdocs-site",
+    "roadmap",
     "python",
-    "unity",
+    "python-library",
+    "python-cliapp",
+    "python-apiapp",
+    "python-webapp",
+    "python-workerapp",
     "iac-base",
     "ansible",
     "salt",
 )
-CATALOG_COMPONENTS = tuple(f"{profile}-template" for profile in PROFILES)
+CATALOG_COMPONENTS = tuple(f"{profile}-tmpl" for profile in PROFILES)
 BUILD_COMPONENTS = {
-    "net": ("TemplateProject.Core",),
-    "net-cliapp": ("TemplateProject.Core", "TemplateProject.CliApp"),
-    "net-workerapp": ("TemplateProject.Core", "TemplateProject.WorkerApp"),
-    "net-webapp": ("TemplateProject.Core", "TemplateProject.WebApp"),
-    "net-desktopapp": ("TemplateProject.Core", "TemplateProject.DesktopApp"),
-    "python": ("templateproject",),
-    "unity": ("TemplateProject",),
+    "net-library": ("TemplateProject.Core",),
+    "net-cliapp": ("TemplateProject.CliApp",),
+    "net-apiapp": ("TemplateProject.Api",),
+    "net-webapp": ("TemplateProject.WebApp",),
+    "net-workerapp": ("TemplateProject.WorkerApp",),
+    "net-desktopapp": ("TemplateProject.DesktopApp",),
+    "net-unity": ("TemplateProject",),
+    "python-library": ("library",),
+    "python-cliapp": ("cliapp",),
+    "python-apiapp": ("apiapp",),
+    "python-webapp": ("webapp",),
+    "python-workerapp": ("workerapp",),
 }
 MIRRORED_COMPONENT_PROFILES = frozenset(BUILD_COMPONENTS)
 REQUIRED_DIRECTORY_PATHS = ("src", "make", "tests", "tools")
@@ -45,16 +68,44 @@ REQUIRED_FILE_PATHS = (
     "CODESTYLE.md",
     "CODESTYLE_EN.md",
     "make/Makefile",
-    "tools/scripts/verify.sh",
-    "tools/scripts/verify-template.sh",
-    "tools/scripts/build.sh",
-    "tools/scripts/tests.sh",
+    "tools/scripts/verify.py",
+    "tools/scripts/verify_template.py",
+    "tools/scripts/tests.py",
     "tools/docker/Dockerfile",
     "tools/docker/verify.yaml",
-    "tools/docker/build.yaml",
     "tools/docker/tests.yaml",
 )
-COMPOSE_RUNTIME_PROFILES = frozenset(("net-workerapp", "net-webapp"))
+BUILD_PATHS = ("tools/scripts/build.py", "tools/docker/build.yaml")
+COMPOSE_RUNTIME_PROFILES = frozenset(
+    (
+        "net-apiapp",
+        "net-workerapp",
+        "net-webapp",
+        "python-apiapp",
+        "python-webapp",
+        "python-workerapp",
+        "mkdocs-site",
+    )
+)
+PROFILE_DOCS_PROFILES = frozenset(
+    (
+        "net",
+        "net-library",
+        "net-cliapp",
+        "net-apiapp",
+        "net-workerapp",
+        "net-webapp",
+        "net-desktopapp",
+        "net-unity",
+        "mkdocs-site",
+        "python",
+        "python-library",
+        "python-cliapp",
+        "python-apiapp",
+        "python-webapp",
+        "python-workerapp",
+    )
+)
 COMMON_WORKSPACE_RECOMMENDATIONS = (
     "editorconfig.editorconfig",
     "redhat.vscode-yaml",
@@ -63,12 +114,23 @@ COMMON_WORKSPACE_RECOMMENDATIONS = (
 WORKSPACE_RECOMMENDATIONS = {
     "base": COMMON_WORKSPACE_RECOMMENDATIONS,
     "net": COMMON_WORKSPACE_RECOMMENDATIONS + ("ms-dotnettools.csdevkit",),
+    "net-library": COMMON_WORKSPACE_RECOMMENDATIONS + ("ms-dotnettools.csdevkit",),
     "net-cliapp": COMMON_WORKSPACE_RECOMMENDATIONS + ("ms-dotnettools.csdevkit",),
+    "net-apiapp": COMMON_WORKSPACE_RECOMMENDATIONS + ("ms-dotnettools.csdevkit",),
     "net-workerapp": COMMON_WORKSPACE_RECOMMENDATIONS + ("ms-dotnettools.csdevkit",),
     "net-webapp": COMMON_WORKSPACE_RECOMMENDATIONS + ("ms-dotnettools.csdevkit",),
     "net-desktopapp": COMMON_WORKSPACE_RECOMMENDATIONS + ("ms-dotnettools.csdevkit",),
+    "mkdocs-site": COMMON_WORKSPACE_RECOMMENDATIONS,
+    "roadmap": COMMON_WORKSPACE_RECOMMENDATIONS,
     "python": COMMON_WORKSPACE_RECOMMENDATIONS + ("ms-python.python", "charliermarsh.ruff"),
-    "unity": COMMON_WORKSPACE_RECOMMENDATIONS + ("ms-dotnettools.csdevkit", "Unity.unity-debug"),
+    "python-library": COMMON_WORKSPACE_RECOMMENDATIONS + ("ms-python.python", "charliermarsh.ruff"),
+    "python-cliapp": COMMON_WORKSPACE_RECOMMENDATIONS + ("ms-python.python", "charliermarsh.ruff"),
+    "python-apiapp": COMMON_WORKSPACE_RECOMMENDATIONS + ("ms-python.python", "charliermarsh.ruff"),
+    "python-webapp": COMMON_WORKSPACE_RECOMMENDATIONS + ("ms-python.python", "charliermarsh.ruff"),
+    "python-workerapp": COMMON_WORKSPACE_RECOMMENDATIONS
+    + ("ms-python.python", "charliermarsh.ruff"),
+    "net-unity": COMMON_WORKSPACE_RECOMMENDATIONS
+    + ("ms-dotnettools.csdevkit", "Unity.unity-debug"),
     "iac-base": COMMON_WORKSPACE_RECOMMENDATIONS,
     "ansible": COMMON_WORKSPACE_RECOMMENDATIONS + ("redhat.ansible",),
     "salt": COMMON_WORKSPACE_RECOMMENDATIONS,
@@ -77,7 +139,7 @@ WORKSPACE_RECOMMENDATIONS = {
 WORKSPACE_EXCLUDED_PATHS = (
     "**/.cache",
     "**/bin",
-    "**/build",
+    "**/builds",
     "**/Library",
     "**/Logs",
     "**/obj",
@@ -97,14 +159,18 @@ def tree_directories(root: Path) -> set[str]:
     return {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_dir()}
 
 
-def tree_snapshot(root: Path) -> dict[str, tuple[str, str | None]]:
-    snapshot = {path: ("directory", None) for path in tree_directories(root)}
-    snapshot.update(
-        {
-            path: ("file", hashlib.sha256(content).hexdigest())
-            for path, content in tree_files(root).items()
-        }
-    )
+def tree_snapshot(
+    root: Path, *, ignore_dotnet_outputs: bool = False
+) -> dict[str, tuple[str, str | None]]:
+    snapshot = {}
+    for path in root.rglob("*"):
+        relative = path.relative_to(root)
+        if ignore_dotnet_outputs and {"bin", "obj"}.intersection(relative.parts):
+            continue
+        if path.is_dir():
+            snapshot[relative.as_posix()] = ("directory", None)
+        else:
+            snapshot[relative.as_posix()] = ("file", hashlib.sha256(path.read_bytes()).hexdigest())
     return snapshot
 
 
@@ -135,15 +201,26 @@ class TemplateCatalogTests(unittest.TestCase):
     def run_generator(self, command: list[str]) -> subprocess.CompletedProcess[str]:
         return subprocess.run(command, text=True, capture_output=True, check=False)
 
+    def generate(self, destination: Path, profile: str, *profiles: str):
+        command = [
+            sys.executable,
+            str(GENERATOR),
+            "--profile",
+            profile,
+            "--name",
+            "TemplateProject",
+            "--destination",
+            str(destination),
+        ]
+        for extra in profiles:
+            command.extend(("--with-profile", extra))
+        return self.run_generator(command)
+
     def assert_component_mirroring(self, repository: Path) -> None:
         self.assertEqual(
             direct_directories(repository / "src"),
             direct_directories(repository / "tests"),
         )
-
-    def assert_identical_tree(self, left: Path, right: Path) -> None:
-        self.assertEqual(tree_directories(left), tree_directories(right))
-        self.assertEqual(tree_files(left), tree_files(right))
 
     def assert_generated_workspace(self, repository: Path, profile: str) -> None:
         workspace_path = repository / "TemplateProject.code-workspace"
@@ -168,11 +245,15 @@ class TemplateCatalogTests(unittest.TestCase):
             self.assertTrue(solution_path.is_file(), profile)
             self.assertFalse((repository / "src" / solution_path.name).exists())
             solution = solution_path.read_text(encoding="utf-8")
-            self.assertIn('Path="src/TemplateProject.Core/', solution)
-            self.assertIn('Path="tests/TemplateProject.Core/', solution)
             self.assertNotIn('Path="../tests/', solution)
+            if profile == "net-library":
+                self.assertIn('Path="src/TemplateProject.Core/', solution)
+                self.assertIn('Path="tests/TemplateProject.Core/', solution)
+            else:
+                self.assertNotIn("TemplateProject.Core", solution, profile)
             expected_application = {
                 "net-cliapp": "CliApp",
+                "net-apiapp": "Api",
                 "net-workerapp": "WorkerApp",
                 "net-webapp": "WebApp",
                 "net-desktopapp": "DesktopApp",
@@ -186,30 +267,118 @@ class TemplateCatalogTests(unittest.TestCase):
             self.assertTrue((repository / directory).is_dir(), directory)
         for file in REQUIRED_FILE_PATHS:
             self.assertTrue((repository / file).is_file(), file)
+        can_build = profile == "mkdocs-site" or profile.startswith(("net", "python"))
+        for file in BUILD_PATHS:
+            self.assertEqual(can_build, (repository / file).is_file(), (profile, file))
+        self.assertFalse((repository / "tools/scripts/run_environment.py").exists())
+        compose_files = sorted((repository / "tools" / "docker").glob("*.yaml"))
+        self.assertTrue(compose_files, profile)
+        for compose_file in compose_files:
+            compose_document = yaml.safe_load(compose_file.read_text(encoding="utf-8"))
+            self.assertEqual("templateproject", compose_document.get("name"), compose_file)
         compose = repository / "tools" / "docker" / "compose.yaml"
         self.assertEqual(profile in COMPOSE_RUNTIME_PROFILES, compose.is_file(), profile)
+        if compose.is_file():
+            compose_document = yaml.safe_load(compose.read_text(encoding="utf-8"))
+            self.assertEqual("templateproject", compose_document["name"], profile)
+            if profile == "mkdocs-site":
+                self.assertEqual({"site"}, set(compose_document["services"]), profile)
+            else:
+                service_name = {
+                    "net-apiapp": "api",
+                    "net-webapp": "web",
+                    "net-workerapp": "worker",
+                    "python-apiapp": "api",
+                    "python-webapp": "web",
+                    "python-workerapp": "worker",
+                }[profile]
+                self.assertEqual({service_name}, set(compose_document["services"]), profile)
         self.assertFalse((repository / "tools" / "verify.ps1").exists())
-        self.assertFalse((repository / ".github").exists(), profile)
+        for platform_path in (
+            ".github",
+            ".gitlab",
+            ".gitlab-ci.yml",
+            ".gitverse",
+            "gitflic-ci.yaml",
+        ):
+            self.assertFalse((repository / platform_path).exists(), (profile, platform_path))
         self.assert_generated_workspace(repository, profile)
+        agents = (repository / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("Правила проекта", agents, profile)
+        current = profile
+        while current != "base":
+            self.assertIn(f"# Profile overlay: {current}", agents, profile)
+            manifest = json.loads(
+                (SOURCE / f"{current}-tmpl/.template/profile.json").read_text(encoding="utf-8")
+            )
+            current = manifest["parentProfile"]
+        result = subprocess.run(
+            [
+                "make",
+                "-n",
+                "-f",
+                "make/Makefile",
+                "LOCAL_PROJECT=src/Example.csproj",
+                "CONFIG=Release",
+                "ENV=local_docker",
+                "help",
+                "verify",
+                "tests",
+                "build",
+                "up",
+                "down",
+            ],
+            cwd=repository,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
         if profile in MIRRORED_COMPONENT_PROFILES:
             self.assert_component_mirroring(repository)
+        elif profile in {"mkdocs-site", "roadmap"}:
+            self.assertEqual(set(), direct_directories(repository / "tests"), profile)
+            expected_tests = (
+                {"test_site.py"}
+                if profile == "mkdocs-site"
+                else {"test_roadmap.py", "test_coverage_gate.py", "test_roadmap_extra.py"}
+            )
+            self.assertEqual(expected_tests, set(tree_files(repository / "tests")), profile)
         else:
             self.assertEqual(set(), direct_directories(repository / "tests"), profile)
             self.assertEqual({".gitkeep"}, set(tree_files(repository / "tests")), profile)
 
         self.assertEqual(
-            has_real_content(SOURCE / "base-template" / "docs"),
+            has_real_content(SOURCE / "base-tmpl" / "docs") or profile in PROFILE_DOCS_PROFILES,
             (repository / "docs").is_dir(),
+            profile,
         )
 
-        build_components = BUILD_COMPONENTS.get(profile)
-        if build_components is None:
-            self.assertFalse((repository / "build").exists(), profile)
-        else:
-            self.assertEqual(set(build_components), direct_directories(repository / "build"))
-            for component in build_components:
-                self.assertTrue((repository / "build" / component / ".gitkeep").is_file())
+        if profile == "mkdocs-site":
+            self.assertTrue((repository / "tests" / "test_site.py").is_file())
+            self.assertFalse((repository / "tests" / ".gitkeep").exists())
+            self.assertFalse((repository / "src" / ".gitkeep").exists())
+            self.assertFalse((repository / "docs" / "site").exists())
+
+        self.assertFalse((repository / "build").exists(), profile)
+        self.assertFalse((repository / "builds").exists(), profile)
+        receipt = json.loads((repository / "templates.json").read_text(encoding="utf-8"))
+        self.assertEqual(receipt["source"], "working-tree")
+        entries = receipt["templates"]
+        self.assertEqual(
+            {(ROOT / "VERSION").read_text().strip()}, {entry["version"] for entry in entries}
+        )
+        self.assertTrue({"base", profile} <= {entry["profile"] for entry in entries})
+        requirements = receipt["contract"]["pathRequirements"]
+        self.assertIn({"path": "make/Makefile", "kind": "file", "status": "required"}, requirements)
+        self.assertFalse(
+            any(
+                has_unsafe_path_characters(item["path"]) or "{{" in item["path"]
+                for item in requirements
+            )
+        )
+        self.assertFalse((repository / ".template/applied.json").exists())
 
     def test_catalog_layout_and_documents(self) -> None:
         for name in (
@@ -232,6 +401,12 @@ class TemplateCatalogTests(unittest.TestCase):
             "index_EN.md",
             "github.md",
             "github_EN.md",
+            "releases.md",
+            "releases_EN.md",
+            "template-adoption.md",
+            "template-adoption_EN.md",
+            "root-coverage.md",
+            "root-coverage_EN.md",
             "_config.yml",
             "_layouts/default.html",
         ):
@@ -242,35 +417,48 @@ class TemplateCatalogTests(unittest.TestCase):
             "tools/docker",
         ):
             self.assertTrue((ROOT / directory).is_dir(), directory)
-        self.assertFalse((ROOT / "base-template").exists())
-        self.assertFalse((ROOT / "iac-template").exists())
+        self.assertFalse((ROOT / "base-tmpl").exists())
+        self.assertFalse((ROOT / "iac-tmpl").exists())
         self.assertFalse((ROOT / "tools" / "New-RepositoryFromTemplate.ps1").exists())
         self.assertFalse((ROOT / "tools" / "New-RepositoryFromTemplate.sh").exists())
-        self.assertTrue(POWERSHELL_GENERATOR.is_file())
-        self.assertTrue(BASH_GENERATOR.is_file())
+        self.assertTrue(GENERATOR.is_file())
+        self.assertTrue((ROOT / "tools/generators/update_repository.py").is_file())
         self.assertEqual(set(CATALOG_COMPONENTS), direct_directories(SOURCE))
-        self.assertEqual(set(), direct_directories(ROOT / "tests"))
+        self.assertEqual(set(), direct_directories(ROOT / "tests") - {"__pycache__"})
         self.assertEqual(
-            {"test_build_catalog.py", "test_templates.py"},
+            {
+                "test_build_catalog.py",
+                "test_contract_rename.py",
+                "test_generator_paths.py",
+                "test_coverage_integration.py",
+                "test_cli_smoke_coverage.py",
+                "cli_smoke_e2e.py",
+                "prepare_cli_offline_image.py",
+                "test_named_generator.py",
+                "test_named_dotnet.py",
+                "test_named_entrypoints.py",
+                "test_named_python.py",
+                "test_named_unity.py",
+                "test_roadmap_contract.py",
+                "test_make_portable.py",
+                "test_templates.py",
+                "test_ansible_local_vm_contract.py",
+                "test_adoption_manifest.py",
+                "test_base_build_ignore.py",
+                "test_root_coverage.py",
+                "test_release_workflow.py",
+                "test_versioned_update.py",
+            },
             {path.name for path in (ROOT / "tests").iterdir() if path.is_file()},
         )
-        for markdown in ROOT.rglob("*.md"):
-            relative_parts = markdown.relative_to(ROOT).parts
-            if relative_parts[0] in {
-                ".tmp",
-                ".github",
-                "build",
-            } or markdown.name.endswith("_EN.md"):
-                continue
-            self.assertTrue(markdown.with_name(f"{markdown.stem}_EN.md").is_file(), markdown)
 
     def test_catalog_root_implements_base_contract(self) -> None:
-        base_template = SOURCE / "base-template"
+        base_template = SOURCE / "base-tmpl"
         manifest = json.loads(
             (base_template / ".template" / "template.json").read_text(encoding="utf-8")
         )
         replacements = {
-            "{{PROJECT_NAME}}": "repo-template",
+            "{{PRJ_NAME}}": "repo-template",
             "{{PROJECT_SLUG}}": "repo-template",
         }
         for requirement in manifest["pathRequirements"]:
@@ -279,6 +467,8 @@ class TemplateCatalogTests(unittest.TestCase):
             relative_path = requirement["path"]
             for token, value in replacements.items():
                 relative_path = relative_path.replace(token, value)
+            if relative_path == "templates.json":
+                continue  # The catalog has manifests in src instead of a generated receipt.
             target = ROOT / relative_path
             if requirement["kind"] == "directory":
                 self.assertTrue(target.is_dir(), relative_path)
@@ -297,26 +487,25 @@ class TemplateCatalogTests(unittest.TestCase):
         )
         self.assertEqual(
             (base_template / ".dockerignore").read_text(encoding="utf-8"),
-            (ROOT / ".dockerignore").read_text(encoding="utf-8"),
+            (ROOT / ".dockerignore").read_text(encoding="utf-8").removesuffix("build/\n"),
         )
         expected_gitignore = (base_template / ".gitignore").read_text(encoding="utf-8")
         self.assertEqual(
-            expected_gitignore
-            + "\n# Root catalog local build outputs\n/build/catalog/\n/build/site/\n",
+            expected_gitignore + "__pycache__\n/build/\n",
             (ROOT / ".gitignore").read_text(encoding="utf-8"),
         )
         expected_workspace = (
-            (base_template / "{{PROJECT_NAME}}.code-workspace")
+            (base_template / "{{PRJ_NAME}}.code-workspace")
             .read_text(encoding="utf-8")
-            .replace("{{PROJECT_NAME}}", "repo-template")
+            .replace("{{PRJ_NAME}}", "repo-template")
         )
         self.assertEqual(
             expected_workspace,
             (ROOT / "repo-template.code-workspace").read_text(encoding="utf-8"),
         )
 
-        verify = (ROOT / "tools" / "scripts" / "verify.sh").read_text(encoding="utf-8")
-        self.assertIn("tools/scripts/verify-template.sh", verify)
+        verify = (ROOT / "tools" / "scripts" / "verify.py").read_text(encoding="utf-8")
+        self.assertIn("verify_template", verify)
         self.assertNotIn("unittest", verify)
         self.assertTrue((ROOT / "tools" / "build_catalog.py").is_file())
         expected_services = {
@@ -334,16 +523,37 @@ class TemplateCatalogTests(unittest.TestCase):
 
         self.assertEqual(set(CATALOG_COMPONENTS), direct_directories(SOURCE))
         self.assertEqual(
-            {"test_build_catalog.py", "test_templates.py"},
+            {
+                "test_build_catalog.py",
+                "test_contract_rename.py",
+                "test_generator_paths.py",
+                "test_coverage_integration.py",
+                "test_cli_smoke_coverage.py",
+                "cli_smoke_e2e.py",
+                "prepare_cli_offline_image.py",
+                "test_named_generator.py",
+                "test_named_dotnet.py",
+                "test_named_entrypoints.py",
+                "test_named_python.py",
+                "test_named_unity.py",
+                "test_roadmap_contract.py",
+                "test_make_portable.py",
+                "test_templates.py",
+                "test_ansible_local_vm_contract.py",
+                "test_adoption_manifest.py",
+                "test_base_build_ignore.py",
+                "test_root_coverage.py",
+                "test_release_workflow.py",
+                "test_versioned_update.py",
+            },
             {path.name for path in (ROOT / "tests").iterdir() if path.is_file()},
         )
-        self.assertTrue(POWERSHELL_GENERATOR.is_file())
-        self.assertTrue(BASH_GENERATOR.is_file())
+        self.assertTrue(GENERATOR.is_file())
+        self.assertTrue((ROOT / "tools/generators/update_repository.py").is_file())
         self.assertEqual(
             {
                 "Makefile",
-                "New-RepositoryFromTemplate.ps1",
-                "New-RepositoryFromTemplate.sh",
+                "common.mk",
             },
             {path.name for path in (ROOT / "make").iterdir() if path.is_file()},
         )
@@ -356,19 +566,96 @@ class TemplateCatalogTests(unittest.TestCase):
             self.assertTrue((ROOT / root_only_path).is_file(), root_only_path)
         dockerfile = (ROOT / "tools" / "docker" / "Dockerfile").read_text(encoding="utf-8")
         for required_tool in (
-            "mcr.microsoft.com/powershell",
-            "jekyll -v 4.4.1",
-            "shellcheck",
-            "ruff",
+            "FROM ubuntu:24.04",
+            "jekyll",
+            "python3",
         ):
             self.assertIn(required_tool, dockerfile)
+        requirements = ROOT / "tools/docker/requirements-dev.txt"
+        pins = requirements.read_text(encoding="utf-8").splitlines()
+        self.assertEqual({"coverage", "ruff", "yamllint"}, {pin.split("==")[0] for pin in pins})
+        self.assertIn("COPY requirements-dev.txt /tmp/catalog-requirements-dev.txt", dockerfile)
+        self.assertIn("pip install --no-cache-dir -r /tmp/catalog-requirements-dev.txt", dockerfile)
+        project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        dynamic = project["tool"]["setuptools"]["dynamic"]
+        self.assertEqual(["VERSION"], dynamic["version"]["file"])
+        self.assertEqual(
+            [requirements.relative_to(ROOT).as_posix()],
+            dynamic["optional-dependencies"]["dev"]["file"],
+        )
+        for removed_tool in ("powershell", "nodejs", "shellcheck", "PSScriptAnalyzer"):
+            self.assertNotIn(removed_tool, dockerfile)
         unexpected_token_paths = {
             path.relative_to(ROOT).as_posix()
             for path in ROOT.rglob("*")
             if "{{" in path.name
-            and path.relative_to(ROOT).parts[0] not in {".git", ".cache", ".tmp", "build", "src"}
+            and path.relative_to(ROOT).parts[0]
+            not in {".git", ".cache", ".tmp", "build", "builds", "reports", "src"}
         }
         self.assertEqual(set(), unexpected_token_paths)
+
+    def test_gitlab_templates_match_github_and_pages_use_default_branch(self) -> None:
+        github = ROOT / ".github"
+        gitlab = ROOT / ".gitlab"
+        merge_template = gitlab / "merge_request_templates/Default.md"
+        self.assertEqual(
+            (github / "PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8"),
+            merge_template.read_text(encoding="utf-8"),
+        )
+        readmes = [
+            (ROOT / name).read_text(encoding="utf-8") for name in ("README.md", "README_EN.md")
+        ]
+        for issue_kind in ("Bug", "Feature"):
+            form = yaml.safe_load(
+                (github / f"ISSUE_TEMPLATE/{issue_kind.lower()}.yml").read_text(encoding="utf-8")
+            )
+            template = gitlab / f"issue_templates/{issue_kind}.md"
+            markdown = template.read_text(encoding="utf-8")
+            fields = [field["attributes"] for field in form["body"] if field["type"] != "markdown"]
+            self.assertEqual(
+                [field["label"] for field in fields],
+                re.findall(r"^## (.+)$", markdown, re.MULTILINE),
+            )
+            for option in fields[-1]["options"]:
+                self.assertIn(f"- [ ] {option['label']}", markdown)
+            for readme in readmes:
+                self.assertIn(f"({template.relative_to(ROOT).as_posix()})", readme)
+                self.assertIn(f"({merge_template.relative_to(ROOT).as_posix()})", readme)
+
+        pipeline = yaml.safe_load((ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8"))
+        pages = pipeline["deploy-pages"]
+        self.assertEqual([{"if": "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH"}], pages["rules"])
+        destination = pages["pages"]["publish"]
+        self.assertEqual("builds/site/release", destination)
+        script = "\n".join(pages["script"])
+        self.assertIn(destination, script)
+        self.assertIn("CI_PAGES_URL", script)
+        self.assertIn("--source docs", script)
+        release = pipeline["release-catalog"]
+        self.assertEqual(
+            [{"if": '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_TAG =~ /^v/'}],
+            release["rules"],
+        )
+        self.assertIn(
+            "python3 -m tools.scripts.release_workflow publish --host gitlab", release["script"]
+        )
+
+    def test_gitverse_release_is_tag_only(self) -> None:
+        verse = yaml.load(
+            (ROOT / ".gitverse/workflows/release.yaml").read_text(encoding="utf-8"),
+            Loader=yaml.BaseLoader,
+        )
+        self.assertEqual({"push": {"tags": ["v*"]}}, verse["on"])
+        self.assertEqual("ubuntu-latest", verse["jobs"]["release"]["runs-on"])
+        steps = verse["jobs"]["release"]["steps"]
+        expected = [
+            f"python3 -m tools.scripts.release_workflow {operation}"
+            for operation in ("checks", "archive", "publish --host gitverse")
+        ]
+        self.assertEqual(expected, [step["run"] for step in steps if step.get("run") in expected])
+        publish = next(step for step in steps if step.get("run") == expected[-1])
+        self.assertEqual("${{ secrets.REPO_RELEASE_TOKEN }}", publish["env"]["GITVERSE_API_TOKEN"])
+        self.assertFalse((ROOT / "gitflic-ci.yaml").exists())
 
     def test_github_catalog_integration_is_root_only(self) -> None:
         github = ROOT / ".github"
@@ -385,8 +672,19 @@ class TemplateCatalogTests(unittest.TestCase):
 
         pages = workflows_content["pages.yaml"]
         self.assertNotIn("pull_request:", pages)
-        self.assertIn("branches:\n      - master", pages)
-        self.assertIn("workflow_dispatch:", pages)
+        workflow = yaml.load(pages, Loader=yaml.BaseLoader)
+        self.assertEqual(["**"], workflow["on"]["push"]["branches"])
+        self.assertIn("workflow_dispatch", workflow["on"])
+        self.assertEqual(
+            "github.event_name == 'workflow_dispatch' || "
+            "github.ref_name == github.event.repository.default_branch",
+            workflow["jobs"]["build"]["if"],
+        )
+        self.assertNotIn("concurrency", workflow)
+        self.assertEqual("build", workflow["jobs"]["deploy"]["needs"])
+        self.assertEqual("true", workflow["jobs"]["deploy"]["concurrency"]["cancel-in-progress"])
+        for job in workflow["jobs"].values():
+            self.assertEqual("ubuntu-24.04", job["runs-on"])
         self.assertNotIn("paths:", pages)
         self.assertNotIn("Run repository tests", pages)
         for action in (
@@ -402,33 +700,31 @@ class TemplateCatalogTests(unittest.TestCase):
         self.assertIn("id-token: write", pages)
 
         release = workflows_content["release.yaml"]
-        self.assertIn('tags:\n      - "v*"', release)
+        self.assertIn("runs-on: ubuntu-24.04", release)
+        self.assertEqual(
+            {"push": {"tags": ["v*"]}}, yaml.load(release, Loader=yaml.BaseLoader)["on"]
+        )
         self.assertIn("RELEASE_TAG", release)
-        self.assertIn("semver_tag_pattern=", release)
-        self.assertIn("set -euo pipefail", release)
         self.assertIn("actions/checkout@v6", release)
-        self.assertIn('git rev-parse "$RELEASE_TAG^{commit}"', release)
-        self.assertIn("git archive", release)
-        self.assertIn("repo-templates-${{ steps.source.outputs.tag }}.tar.gz", release)
+        for operation in ("source", "archive", "publish --host github"):
+            self.assertIn(f"python3 -m tools.scripts.release_workflow {operation}", release)
+        self.assertNotIn("shell: bash", release)
+        self.assertNotIn("run: |", release)
         self.assertIn("actions/attest@v4", release)
         self.assertIn('subject-path: "release-assets/*"', release)
         self.assertIn("attestations: write", release)
         self.assertIn("artifact-metadata: write", release)
         self.assertIn("id-token: write", release)
-        self.assertIn("gh release create", release)
-        self.assertIn("--draft", release)
-        self.assertIn("--generate-notes", release)
-        self.assertIn("gh release edit", release)
         self.assertIn("GH_TOKEN", release)
         self.assertIn("contents: write", release)
         self.assertLess(
-            release.index("Create or resume draft release"),
             release.index("Create deterministic release archive"),
+            release.index("Upload and publish verified assets"),
         )
         for command in (
-            "docker compose -f tools/docker/verify.yaml run --rm verify",
-            "docker compose -f tools/docker/tests.yaml run --rm tests",
-            "docker compose -f tools/docker/build.yaml run --rm build",
+            "make -f make/Makefile verify",
+            "make -f make/Makefile tests",
+            "make -f make/Makefile build CONFIG=Release",
         ):
             self.assertIn(command, release)
 
@@ -514,20 +810,40 @@ class TemplateCatalogTests(unittest.TestCase):
             ):
                 self.assertNotIn(removed_text, content, document)
 
-        for index, overview, architecture, development in (
-            ("index.md", "README.md", "architecture.md", "development.md"),
-            ("index_EN.md", "README_EN.md", "architecture_EN.md", "development_EN.md"),
+        for index, routes in (
+            (
+                "index.md",
+                (
+                    "overview/",
+                    "architecture/",
+                    "development/",
+                    "root-coverage/",
+                    "hosting/",
+                    "releases/",
+                ),
+            ),
+            (
+                "index_EN.md",
+                (
+                    "../overview-en/",
+                    "../architecture_EN/",
+                    "../development_EN/",
+                    "../root-coverage_EN/",
+                    "../hosting_EN/",
+                    "../releases_EN/",
+                ),
+            ),
         ):
             content = (ROOT / "docs" / index).read_text(encoding="utf-8")
             self.assertIn("layout: default", content)
-            for document in (overview, architecture, development):
-                self.assertIn(document, content)
+            for route in routes:
+                self.assertIn(f"]({route})", content)
 
         self.assertFalse(any(SOURCE.rglob(".github")))
 
     def test_profile_manifests_form_an_acyclic_graph(self) -> None:
         base = json.loads(
-            (SOURCE / "base-template" / ".template" / "template.json").read_text(encoding="utf-8")
+            (SOURCE / "base-tmpl" / ".template" / "template.json").read_text(encoding="utf-8")
         )
         self.assertEqual(2, base["schemaVersion"])
         base_requirements = {
@@ -535,7 +851,7 @@ class TemplateCatalogTests(unittest.TestCase):
         }
         self.assertEqual(
             "required",
-            base_requirements[("{{PROJECT_NAME}}.code-workspace", "file")],
+            base_requirements[("{{PRJ_NAME}}.code-workspace", "file")],
         )
         self.assertEqual(
             "optional",
@@ -544,7 +860,7 @@ class TemplateCatalogTests(unittest.TestCase):
         manifests = {}
         for profile in PROFILES[1:]:
             manifest = json.loads(
-                (SOURCE / f"{profile}-template" / ".template" / "profile.json").read_text(
+                (SOURCE / f"{profile}-tmpl" / ".template" / "profile.json").read_text(
                     encoding="utf-8"
                 )
             )
@@ -557,12 +873,39 @@ class TemplateCatalogTests(unittest.TestCase):
             (item["path"], item["kind"]): item["status"]
             for item in manifests["net"]["pathRequirements"]
         }
-        self.assertEqual("required", net_requirements[("{{PROJECT_NAME}}.slnx", "file")])
+        self.assertEqual("required", net_requirements[("{{PRJ_NAME}}.slnx", "file")])
+        dotnet_dockerignore = (SOURCE / "net-tmpl" / "fragments" / ".dockerignore").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("**/bin/**", dotnet_dockerignore)
+        self.assertIn("**/obj/**", dotnet_dockerignore)
+        self.assertEqual("net", manifests["net-library"]["parentProfile"])
         self.assertEqual("net", manifests["net-cliapp"]["parentProfile"])
+        self.assertEqual("net", manifests["net-apiapp"]["parentProfile"])
         self.assertEqual("net", manifests["net-workerapp"]["parentProfile"])
         self.assertEqual("net", manifests["net-webapp"]["parentProfile"])
         self.assertEqual("net", manifests["net-desktopapp"]["parentProfile"])
+        self.assertEqual("net", manifests["net-unity"]["parentProfile"])
+        for profile in (
+            "python-library",
+            "python-cliapp",
+            "python-apiapp",
+            "python-webapp",
+            "python-workerapp",
+        ):
+            self.assertEqual("python", manifests[profile]["parentProfile"])
         self.assertEqual("iac-base", manifests["ansible"]["parentProfile"])
+        ansible_paths = {item["path"] for item in manifests["ansible"]["pathRequirements"]}
+        self.assertIn("tools/scripts/verify.py", ansible_paths)
+        self.assertIn("tools/scripts/tests.py", ansible_paths)
+        for path in BUILD_PATHS:
+            self.assertNotIn((path, "file"), base_requirements)
+            self.assertNotIn(path, ansible_paths)
+            for profile in ("net", "python", "mkdocs-site"):
+                self.assertIn(
+                    {"path": path, "kind": "file", "status": "required"},
+                    manifests[profile]["pathRequirements"],
+                )
         self.assertEqual("iac-base", manifests["salt"]["parentProfile"])
 
         for manifest in (base, *manifests.values()):
@@ -592,22 +935,13 @@ class TemplateCatalogTests(unittest.TestCase):
                 self.assertEqual(expected, manifests[current]["requiredParentSchemaVersion"])
                 current = parent
 
-        expected_paths = {
-            "net": "build/{{PROJECT_NAME}}.Core",
-            "net-cliapp": "build/{{PROJECT_NAME}}.CliApp",
-            "net-workerapp": "build/{{PROJECT_NAME}}.WorkerApp",
-            "net-webapp": "build/{{PROJECT_NAME}}.WebApp",
-            "net-desktopapp": "build/{{PROJECT_NAME}}.DesktopApp",
-            "python": "build/{{PYTHON_PACKAGE}}",
-            "unity": "build/{{PROJECT_NAME}}",
-        }
-        for profile, build_path in expected_paths.items():
-            requirements = {
-                (item["path"], item["kind"]): item["status"]
-                for item in manifests[profile]["pathRequirements"]
-            }
-            self.assertEqual("required", requirements[(build_path, "directory")])
-            self.assertEqual("required", requirements[(f"{build_path}/.gitkeep", "file")])
+        for manifest in manifests.values():
+            self.assertFalse(
+                any(
+                    item["path"].split("/")[0] in {"build", "builds"}
+                    for item in manifest["pathRequirements"]
+                )
+            )
 
         for profile in COMPOSE_RUNTIME_PROFILES:
             requirements = {
@@ -620,159 +954,631 @@ class TemplateCatalogTests(unittest.TestCase):
                 profile,
             )
 
-    def test_generators_create_identical_profiles(self) -> None:
-        self.assertIsNotNone(shutil.which("pwsh"))
-        self.assertIsNotNone(shutil.which("bash"))
-        for profile in PROFILES:
-            with (
-                self.subTest(profile=profile),
-                tempfile.TemporaryDirectory() as temporary,
+        for profile in (
+            "net",
+            "net-apiapp",
+            "net-webapp",
+            "net-workerapp",
+            "net-library",
+            "net-cliapp",
+            "net-desktopapp",
+            "net-unity",
+        ):
+            self.assertEqual("net-components", manifests[profile]["compositionGroup"])
+        self.assertEqual("python-components", manifests["python"]["compositionGroup"])
+        for profile in (
+            "python-library",
+            "python-cliapp",
+            "python-apiapp",
+            "python-webapp",
+            "python-workerapp",
+        ):
+            self.assertEqual("python-components", manifests[profile]["compositionGroup"])
+        self.assertEqual(10, manifests["net-apiapp"]["compositionOrder"])
+        self.assertEqual(20, manifests["net-webapp"]["compositionOrder"])
+        self.assertEqual(30, manifests["net-workerapp"]["compositionOrder"])
+        self.assertEqual(40, manifests["net-library"]["compositionOrder"])
+        self.assertEqual(0, manifests["net"]["compositionOrder"])
+        self.assertEqual(0, manifests["python"]["compositionOrder"])
+        self.assertFalse((SOURCE / "unity-tmpl").exists())
+
+    def test_generator_is_deterministic_for_every_profile(self) -> None:
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+            root = Path(temporary)
+            for profile in PROFILES:
+                with self.subTest(profile=profile):
+                    first, second = root / profile / "first", root / profile / "second"
+                    for destination in (first, second):
+                        result = self.generate(destination, profile)
+                        self.assertEqual(0, result.returncode, result.stderr)
+                        self.assertFalse(unresolved_token_paths(destination))
+                        self.assert_generated_common_layout(destination, profile)
+                    self.assertEqual(tree_snapshot(first), tree_snapshot(second))
+                    self.assertFalse(
+                        any(
+                            re.search(rb"\{\{[A-Z0-9_]+\}\}", content)
+                            for content in tree_files(first).values()
+                        )
+                    )
+
+    def test_generator_supports_individual_api_and_worker_names(self) -> None:
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+            destination = Path(temporary) / "project"
+            command = [
+                sys.executable,
+                str(GENERATOR),
+                "--profile",
+                "net-apiapp",
+                "--with-profile",
+                "net-workerapp",
+                "--name",
+                "TemplateProject",
+                "--apiapp-name",
+                "Gateway",
+                "--workerapp-name",
+                "Jobs",
+                "--destination",
+                str(destination),
+            ]
+            result = self.run_generator(command)
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            self.assertTrue((destination / "src/Gateway/Gateway.csproj").is_file())
+            self.assertTrue((destination / "src/Jobs/Jobs.csproj").is_file())
+            solution = (destination / "TemplateProject.slnx").read_text(encoding="utf-8")
+            self.assertIn("src/Gateway/Gateway.csproj", solution)
+            self.assertIn("src/Jobs/Jobs.csproj", solution)
+            self.assertFalse(unresolved_token_paths(destination))
+
+    def test_generator_composes_custom_api_worker_web_and_library_names(self) -> None:
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+            destination = Path(temporary) / "project"
+            command = [
+                sys.executable,
+                str(GENERATOR),
+                "--profile",
+                "net-apiapp",
+                "--with-profile",
+                "net-workerapp",
+                "--with-profile",
+                "net-webapp",
+                "--with-profile",
+                "net-library",
+                "--name",
+                "GameSM",
+                "--apiapp-name",
+                "GameSM.Server",
+                "--workerapp-name",
+                "GameSM.Agent",
+                "--destination",
+                str(destination),
+            ]
+            result = self.run_generator(command)
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+            project_names = ("GameSM.Server", "GameSM.Agent", "GameSM.WebApp", "GameSM.Core")
+            for project_name in project_names:
+                project = destination / "src" / project_name / f"{project_name}.csproj"
+                self.assertTrue(project.is_file(), project)
+            for project_name in (
+                "GameSM.Server",
+                "GameSM.Agent",
+                "GameSM.WebApp",
+                "GameSM.Core",
             ):
-                temporary_root = Path(temporary)
-                powershell_destination = temporary_root / "powershell"
-                bash_destination = temporary_root / "bash"
-                powershell = self.run_generator(
-                    [
-                        "pwsh",
-                        "-NoProfile",
-                        "-File",
-                        str(POWERSHELL_GENERATOR),
-                        "-Profile",
-                        profile,
-                        "-Name",
-                        "TemplateProject",
-                        "-Destination",
-                        str(powershell_destination),
-                    ]
+                tests = destination / "tests" / project_name
+                self.assertTrue(tests.is_dir(), tests)
+            solution = (destination / "GameSM.slnx").read_text(encoding="utf-8")
+            for project_name in project_names:
+                self.assertIn(f"src/{project_name}/{project_name}.csproj", solution)
+                self.assertIn(f"tests/{project_name}/", solution)
+            for project_name in ("GameSM.Server", "GameSM.Agent"):
+                project = destination / "src" / project_name / f"{project_name}.csproj"
+                self.assertIn("GameSM.Core.csproj", project.read_text(encoding="utf-8"))
+            compose = yaml.safe_load(
+                (destination / "tools/docker/compose.yaml").read_text(encoding="utf-8")
+            )
+            self.assertEqual({"api", "web", "worker"}, set(compose["services"]))
+            self.assertIn("Dockerfile.api", str(compose["services"]["api"]))
+            self.assertIn("Dockerfile.web", str(compose["services"]["web"]))
+            self.assertIn("Dockerfile.worker", str(compose["services"]["worker"]))
+            self.assertFalse(unresolved_token_paths(destination))
+
+    def test_generator_combines_dotnet_profiles(self) -> None:
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+            destination = Path(temporary) / "project"
+            selected = ("net-webapp", "net-workerapp", "net-library")
+            result = self.generate(destination, "net-apiapp", *selected)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertFalse(unresolved_token_paths(destination))
+            agents = (destination / "AGENTS.md").read_text(encoding="utf-8")
+            for profile in ("net", "net-apiapp", *selected):
+                self.assertEqual(1, agents.count(f"# Profile overlay: {profile}\n"))
+
+            solution = (destination / "TemplateProject.slnx").read_text(encoding="utf-8")
+            for component in ("Api", "WebApp", "WorkerApp", "Core"):
+                self.assertIn(f"src/TemplateProject.{component}/", solution)
+                self.assertIn(f"tests/TemplateProject.{component}/", solution)
+            package_versions = (destination / "Directory.Packages.props").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn(
+                'Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.0"',
+                package_versions,
+            )
+            self.assertIn(
+                'Include="Microsoft.Extensions.Hosting" Version="10.0.0"',
+                package_versions,
+            )
+            for application in ("Api", "WebApp", "WorkerApp"):
+                project = (
+                    destination
+                    / "src"
+                    / f"TemplateProject.{application}"
+                    / f"TemplateProject.{application}.csproj"
                 )
-                bash = self.run_generator(
-                    [
-                        "bash",
-                        str(BASH_GENERATOR),
-                        "--profile",
-                        profile,
-                        "--name",
-                        "TemplateProject",
-                        "--destination",
-                        str(bash_destination),
-                    ]
+                self.assertIn("TemplateProject.Core.csproj", project.read_text(encoding="utf-8"))
+            compose = (destination / "tools/docker/compose.yaml").read_text(encoding="utf-8")
+            self.assertLess(compose.index("  api:"), compose.index("  web:"))
+            self.assertLess(compose.index("  web:"), compose.index("  worker:"))
+            self.assertIn("Dockerfile.api", compose)
+            self.assertIn("Dockerfile.web", compose)
+            self.assertIn("Dockerfile.worker", compose)
+            compose_document = yaml.safe_load(compose)
+            self.assertEqual({"api", "web", "worker"}, set(compose_document["services"]))
+            self.assertIn("ports", compose_document["services"]["api"])
+            self.assertIn("ports", compose_document["services"]["web"])
+            self.assertNotIn("ports", compose_document["services"]["worker"])
+            self.assertIn("healthcheck", compose_document["services"]["worker"])
+
+    def test_generator_composes_every_pair_and_full_component_sets(self) -> None:
+        net_components = (
+            "net-library",
+            "net-cliapp",
+            "net-apiapp",
+            "net-webapp",
+            "net-workerapp",
+            "net-desktopapp",
+            "net-unity",
+        )
+        python_components = (
+            "python-library",
+            "python-cliapp",
+            "python-apiapp",
+            "python-webapp",
+            "python-workerapp",
+        )
+        combinations = list(itertools.combinations(net_components, 2))
+        combinations.extend(itertools.combinations(python_components, 2))
+        combinations.extend(
+            (
+                ("net-apiapp", "net-webapp", "net-workerapp"),
+                (
+                    "net-library",
+                    "net-cliapp",
+                    "net-apiapp",
+                    "net-webapp",
+                    "net-workerapp",
+                    "net-desktopapp",
+                    "net-unity",
+                ),
+                ("python-library", "python-apiapp", "python-webapp", "python-workerapp"),
+                python_components,
+                ("net", *net_components),
+                ("python", *python_components),
+            )
+        )
+
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+            root = Path(temporary)
+            for index, selected in enumerate(combinations):
+                destination = root / str(index)
+                result = self.generate(destination, *selected)
+                self.assertEqual(0, result.returncode, (selected, result.stdout, result.stderr))
+                self.assertFalse(unresolved_token_paths(destination), selected)
+                agents = (destination / "AGENTS.md").read_text(encoding="utf-8")
+                for profile in selected:
+                    self.assertEqual(1, agents.count(f"# Profile overlay: {profile}\n"), selected)
+                parent = "net" if selected[0].startswith("net") else "python"
+                self.assertEqual(1, agents.count(f"# Profile overlay: {parent}\n"), selected)
+
+                if "python-library" in selected and any(
+                    profile.startswith("python-") and profile != "python-library"
+                    for profile in selected
+                ):
+                    app_files = tree_files(destination / "src")
+                    self.assertTrue(
+                        any(
+                            b"from templateproject_library import project_name" in content
+                            for content in app_files.values()
+                        ),
+                        selected,
+                    )
+
+                runtime_compose = destination / "tools/docker/compose.yaml"
+                if runtime_compose.is_file():
+                    compose = yaml.safe_load(runtime_compose.read_text(encoding="utf-8"))
+                    self.assertEqual("templateproject", compose["name"])
+                    expected_services = {
+                        "api"
+                        if profile.endswith("apiapp")
+                        else "web"
+                        if profile.endswith("webapp")
+                        else "worker"
+                        if profile.endswith("workerapp")
+                        else None
+                        for profile in selected
+                    }
+                    expected_services.discard(None)
+                    self.assertEqual(expected_services, set(compose["services"]), selected)
+
+    def test_generator_combines_unity_with_dotnet_components(self) -> None:
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+            destination = Path(temporary) / "project"
+            command = [
+                sys.executable,
+                str(GENERATOR),
+                "--profile",
+                "net-unity",
+                "--with-profile",
+                "net-apiapp",
+                "--with-profile",
+                "net-cliapp",
+                "--with-profile",
+                "net-library",
+                "--name",
+                "TemplateProject",
+                "--destination",
+                str(destination),
+            ]
+            result = self.run_generator(command)
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            self.assertTrue((destination / "TemplateProject.slnx").is_file())
+            self.assertTrue(
+                (destination / "src/TemplateProject/ProjectSettings/ProjectVersion.txt").is_file()
+            )
+            self.assertTrue(
+                (
+                    destination
+                    / "src/TemplateProject/Assets/TemplateProject/Runtime/TemplateProject.Runtime.asmdef"
+                ).is_file()
+            )
+            self.assertTrue((destination / "tools/scripts/verify.py").is_file())
+            self.assertTrue((destination / "tools/scripts/tests-unity.py").is_file())
+            self.assertTrue(
+                (destination / "src/TemplateProject.Api/TemplateProject.Api.csproj").is_file()
+            )
+            self.assertTrue(
+                (destination / "src/TemplateProject.CliApp/TemplateProject.CliApp.csproj").is_file()
+            )
+            self.assertTrue(
+                (destination / "src/TemplateProject.Core/TemplateProject.Core.csproj").is_file()
+            )
+            workspace = json.loads(
+                (destination / "TemplateProject.code-workspace").read_text(encoding="utf-8")
+            )
+            self.assertIn("Unity.unity-debug", workspace["extensions"]["recommendations"])
+            self.assertIn("ms-dotnettools.csdevkit", workspace["extensions"]["recommendations"])
+            for compose_name, expected_services in (
+                ("verify.yaml", {"verify", "verify-unity"}),
+                ("tests.yaml", {"tests", "tests-unity"}),
+                ("build.yaml", {"build", "build-unity"}),
+            ):
+                compose = yaml.safe_load(
+                    (destination / "tools/docker" / compose_name).read_text(encoding="utf-8")
                 )
-                self.assertEqual(0, powershell.returncode, powershell.stderr)
-                self.assertEqual(0, bash.returncode, bash.stderr)
-                powershell_snapshot = tree_snapshot(powershell_destination)
-                bash_snapshot = tree_snapshot(bash_destination)
-                self.assertEqual(powershell_snapshot, bash_snapshot)
-                self.assert_identical_tree(powershell_destination, bash_destination)
-                self.assertFalse(
-                    any(b"{{" in content for content in tree_files(bash_destination).values())
+                self.assertEqual("templateproject", compose["name"])
+                self.assertEqual(expected_services, set(compose["services"]))
+            runtime = yaml.safe_load(
+                (destination / "tools/docker/compose.yaml").read_text(encoding="utf-8")
+            )
+            self.assertEqual({"api"}, set(runtime["services"]))
+            for component in ("Api", "CliApp"):
+                project = (
+                    destination
+                    / "src"
+                    / f"TemplateProject.{component}"
+                    / f"TemplateProject.{component}.csproj"
                 )
-                self.assertFalse(unresolved_token_paths(powershell_destination))
-                self.assertFalse(unresolved_token_paths(bash_destination))
-                self.assert_generated_common_layout(powershell_destination, profile)
-                self.assert_generated_common_layout(bash_destination, profile)
-                self.assertEqual(powershell_snapshot, tree_snapshot(powershell_destination))
-                self.assertEqual(bash_snapshot, tree_snapshot(bash_destination))
+                self.assertIn("TemplateProject.Core.csproj", project.read_text(encoding="utf-8"))
+            unity_asmdef = (
+                destination
+                / "src/TemplateProject/Assets/TemplateProject/Runtime/TemplateProject.Runtime.asmdef"
+            )
+            self.assertNotIn("Core", unity_asmdef.read_text(encoding="utf-8"))
+            self.assertFalse(unresolved_token_paths(destination))
+
+    def test_composed_profiles_still_reject_unlisted_overlay_collisions(self) -> None:
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+            root = Path(temporary)
+            catalog = root / "catalog"
+            shutil.copytree(SOURCE, catalog / "src")
+            shutil.copytree(ROOT / "tools/generators", catalog / "tools/generators")
+            shutil.copy2(ROOT / "VERSION", catalog / "VERSION")
+            for profile in ("net-cliapp", "net-apiapp"):
+                collision = catalog / "src" / f"{profile}-tmpl/overlay/unlisted-collision.txt"
+                collision.write_text("collision\n", encoding="utf-8")
+            destination = root / "collision"
+            result = self.run_generator(
+                [
+                    sys.executable,
+                    str(catalog / GENERATOR.relative_to(ROOT)),
+                    "--profile",
+                    "net-cliapp",
+                    "--with-profile",
+                    "net-apiapp",
+                    "--name",
+                    "TemplateProject",
+                    "--destination",
+                    str(destination),
+                ]
+            )
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn("Combined profile overlays conflict", result.stdout + result.stderr)
+            self.assertFalse(destination.exists())
+
+    def test_python_runtime_ports_settings_and_version_override(self) -> None:
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+            dest = Path(temporary) / "project"
+            generated = self.run_generator(
+                [
+                    sys.executable,
+                    str(GENERATOR),
+                    "--name",
+                    "Demo",
+                    "--destination",
+                    str(dest),
+                    "--profile",
+                    "python-apiapp",
+                    "--with-profile",
+                    "python-webapp",
+                    "--python-version",
+                    "3.13.1",
+                ]
+            )
+            self.assertEqual(0, generated.returncode, generated.stdout + generated.stderr)
+            config = tomllib.loads((dest / "pyproject.toml").read_text(encoding="utf-8"))
+            self.assertEqual("py313", config["tool"]["ruff"]["target-version"])
+            compose = yaml.safe_load(
+                (dest / "tools/docker/compose.yaml").read_text(encoding="utf-8")
+            )
+            for service, port in (("api", "${API_PORT:-8081}"), ("web", "${SERVER_PORT:-8080}")):
+                self.assertEqual([f"127.0.0.1:{port}:8080"], compose["services"][service]["ports"])
+                self.assertEqual(
+                    {
+                        f"DJANGO_{key}": "${DJANGO_" + key + ":-}"
+                        for key in ("DEBUG", "ALLOWED_HOSTS", "SECRET_KEY")
+                    },
+                    {
+                        key: value
+                        for key, value in compose["services"][service]["environment"].items()
+                        if key.startswith("DJANGO_")
+                    },
+                )
+                dockerfile = (dest / f"tools/docker/Dockerfile.{service}").read_text(
+                    encoding="utf-8"
+                )
+                self.assertIn("FROM python:3.13.1-slim", dockerfile)
+                project = dest / f"src/{service}app"
+                config = tomllib.loads((project / "pyproject.toml").read_text(encoding="utf-8"))
+                self.assertEqual(">=3.13.1", config["project"]["requires-python"])
+                settings = project / f"src/demo_{service}/settings.py"
+                with patch.dict(os.environ, clear=True):
+                    defaults = runpy.run_path(str(settings))
+                    self.assertFalse(defaults["DEBUG"])
+                    self.assertEqual(["localhost", "127.0.0.1", "[::1]"], defaults["ALLOWED_HOSTS"])
+                    self.assertNotEqual(
+                        defaults["SECRET_KEY"], runpy.run_path(str(settings))["SECRET_KEY"]
+                    )
+                with patch.dict(
+                    os.environ,
+                    {
+                        "DJANGO_DEBUG": "1",
+                        "DJANGO_ALLOWED_HOSTS": "example.test, 127.0.0.1",
+                        "DJANGO_SECRET_KEY": "test-only",
+                    },
+                    clear=True,
+                ):
+                    override = runpy.run_path(str(settings))
+                    self.assertTrue(override["DEBUG"])
+                    self.assertEqual(["example.test", "127.0.0.1"], override["ALLOWED_HOSTS"])
+                    self.assertEqual("test-only", override["SECRET_KEY"])
+
+    def test_project_policy_can_exempt_english_root_documents(self) -> None:
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+            destination = Path(temporary) / "base-project"
+            generated = self.run_generator(
+                [
+                    sys.executable,
+                    str(GENERATOR),
+                    "--profile",
+                    "base",
+                    "--name",
+                    "TemplateProject",
+                    "--destination",
+                    str(destination),
+                ]
+            )
+            self.assertEqual(0, generated.returncode, generated.stdout + generated.stderr)
+            for name in ("README_EN.md", "AGENTS_EN.md", "CODESTYLE_EN.md"):
+                (destination / name).unlink()
+            verifier = destination / "tools/scripts/verify_template.py"
+            result = subprocess.run(
+                [sys.executable, str(verifier)],
+                cwd=destination,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            (destination / "README.md").unlink()
+            result = subprocess.run(
+                [sys.executable, str(verifier)],
+                cwd=destination,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertNotEqual(0, result.returncode)
+
+    def test_local_contract_checks_composed_required_paths_and_optional_types(self) -> None:
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+            destination = Path(temporary) / "самостоятельный проект"
+            result = self.generate(destination, "python-apiapp", "python-workerapp")
+            self.assertEqual(0, result.returncode, result.stderr)
+            receipt = json.loads((destination / "templates.json").read_text(encoding="utf-8"))
+            required_paths = {
+                item["path"]
+                for item in receipt["contract"]["pathRequirements"]
+                if item["status"] == "required"
+            }
+            self.assertIn("src/apiapp/pyproject.toml", required_paths)
+            self.assertIn("src/workerapp/pyproject.toml", required_paths)
+            command = [sys.executable, "tools/scripts/verify.py"]
+
+            def verify():
+                return subprocess.run(
+                    command, cwd=destination, text=True, capture_output=True, check=False
+                )
+
+            self.assertEqual(0, verify().returncode)
+            with (destination / "src/apiapp/pyproject.toml").open("a", encoding="utf-8") as stream:
+                stream.write("\n# local customization\n")
+            (destination / "src/apiapp/support.py").write_text(
+                "# extra project file\n", encoding="utf-8"
+            )
+            self.assertEqual(0, verify().returncode)
+            (destination / "README_EN.md").unlink()
+            self.assertEqual(0, verify().returncode)
+            (destination / "README_EN.md").mkdir()
+            result = verify()
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn("README_EN.md", result.stdout + result.stderr)
+            (destination / "README_EN.md").rmdir()
+            (destination / "src/workerapp/pyproject.toml").unlink()
+            result = verify()
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn("src/workerapp/pyproject.toml", result.stdout + result.stderr)
 
     @unittest.skipUnless(
         os.environ.get("TEMPLATE_BIND_MOUNT_ROOT"),
         "requires the Compose-provided host bind mount",
     )
-    def test_generators_handle_bind_mounted_destinations(self) -> None:
+    def test_generator_handles_bind_mounted_destinations(self) -> None:
         bind_mount_root = Path(os.environ["TEMPLATE_BIND_MOUNT_ROOT"])
         self.assertTrue(bind_mount_root.is_dir())
         profiles = ("net-cliapp", "net-workerapp", "net-webapp", "net-desktopapp")
-        # Keep run-specific evidence under ignored cache. The public generators
-        # must both publish safely to a Windows host bind mount.
         bind_run_root = bind_mount_root / f"template-bind-mount-{uuid.uuid4().hex}"
         bind_run_root.mkdir()
-        published_snapshots: dict[Path, dict[str, tuple[str, str | None]]] = {}
-        with tempfile.TemporaryDirectory(prefix="template-bind-reference-") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
             reference_root = Path(temporary)
-            references: dict[str, Path] = {}
             for profile in profiles:
-                reference_destination = reference_root / profile
-                bash = self.run_generator(
-                    [
-                        "bash",
-                        str(BASH_GENERATOR),
-                        "--profile",
-                        profile,
-                        "--name",
-                        "TemplateProject",
-                        "--destination",
-                        str(reference_destination),
-                    ]
-                )
-                self.assertEqual(0, bash.returncode, bash.stderr)
-                self.assertFalse(unresolved_token_paths(reference_destination))
-                self.assert_generated_common_layout(reference_destination, profile)
-                references[profile] = reference_destination
-
-            for attempt in range(2):
-                for profile in profiles:
-                    with self.subTest(attempt=attempt, profile=profile):
-                        powershell_destination = (
-                            bind_run_root / str(attempt) / profile / "powershell"
-                        )
-                        bash_destination = bind_run_root / str(attempt) / profile / "bash"
-                        powershell = self.run_generator(
-                            [
-                                "pwsh",
-                                "-NoProfile",
-                                "-File",
-                                str(POWERSHELL_GENERATOR),
-                                "-Profile",
-                                profile,
-                                "-Name",
-                                "TemplateProject",
-                                "-Destination",
-                                str(powershell_destination),
-                            ]
-                        )
-                        bash = self.run_generator(
-                            [
-                                "bash",
-                                str(BASH_GENERATOR),
-                                "--profile",
-                                profile,
-                                "--name",
-                                "TemplateProject",
-                                "--destination",
-                                str(bash_destination),
-                            ]
-                        )
-                        self.assertEqual(0, powershell.returncode, powershell.stderr)
-                        self.assertEqual(0, bash.returncode, bash.stderr)
-                        powershell_snapshot = tree_snapshot(powershell_destination)
-                        bash_snapshot = tree_snapshot(bash_destination)
-                        published_snapshots[powershell_destination] = powershell_snapshot
-                        published_snapshots[bash_destination] = bash_snapshot
-                        self.assertEqual(powershell_snapshot, bash_snapshot)
-                        self.assertFalse(unresolved_token_paths(powershell_destination))
-                        self.assertFalse(unresolved_token_paths(bash_destination))
-                        self.assert_generated_common_layout(powershell_destination, profile)
-                        self.assert_generated_common_layout(bash_destination, profile)
-                        self.assert_identical_tree(powershell_destination, references[profile])
-                        self.assert_identical_tree(bash_destination, references[profile])
-                        self.assert_identical_tree(powershell_destination, bash_destination)
-
-            for destination, snapshot in published_snapshots.items():
-                with self.subTest(post_generation_drift=destination):
-                    current_snapshot = tree_snapshot(destination)
+                with self.subTest(profile=profile):
+                    reference = reference_root / profile
+                    destination = bind_run_root / profile
+                    for project in (reference, destination):
+                        result = self.generate(project, profile)
+                        self.assertEqual(0, result.returncode, result.stderr)
+                        self.assertFalse(unresolved_token_paths(project))
+                        self.assert_generated_common_layout(project, profile)
                     self.assertEqual(
-                        snapshot,
-                        current_snapshot,
-                        "post-generation tree drift: "
-                        + ", ".join(sorted(snapshot_drift(snapshot, current_snapshot))),
+                        tree_snapshot(reference),
+                        tree_snapshot(destination, ignore_dotnet_outputs=True),
                     )
 
+    def test_shared_verifier_scans_docs_and_tokens_but_prunes_runtime_artifacts(self) -> None:
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+            root = Path(temporary)
+            destination = root / "project"
+            result = self.run_generator(
+                [
+                    sys.executable,
+                    str(GENERATOR),
+                    "--profile",
+                    "base",
+                    "--name",
+                    "VerifierProject",
+                    "--destination",
+                    str(destination),
+                ]
+            )
+            self.assertEqual(0, result.returncode, result.stderr)
+            command = [sys.executable, "tools/scripts/verify_template.py"]
+            for artifact in (
+                "tools/vagrant/local_vm/.vagrant/private.txt",
+                "tools/vagrant/local_vm/.vagrant/machines/default/hyperv/ubuntu-noble-24.04-hyperv.vhd",
+                "src/images/disk.vhd",
+                "src/images/disk.VHDX",
+                "src/images/install.iso",
+                "src/images/disk.qcow2",
+                "src/images/disk.vmdk",
+                "src/images/disk.vdi",
+                "src/images/disk.img",
+                "src/images/disk.raw",
+                "src/images/archive.ova",
+                "src/images/process.vmem",
+                "src/images/bundle.zip",
+                "src/images/library.dll",
+                "src/artifacts/payload.txt",
+                ".state/payload.txt",
+                ".cache/payload.txt",
+                "tmp-work/payload.txt",
+                "node_modules/package/payload.txt",
+                ".venv/lib/payload.txt",
+                ".tmp/payload.txt",
+                "src/Project/bin/payload.txt",
+                "src/Project/obj/payload.txt",
+            ):
+                artifact_path = destination / artifact
+                artifact_path.parent.mkdir(parents=True, exist_ok=True)
+                artifact_path.write_text("{{PRJ_NAME}}\n", encoding="utf-8")
+            clean_result = subprocess.run(
+                command, cwd=destination, text=True, capture_output=True, check=False
+            )
+            self.assertEqual(0, clean_result.returncode, clean_result.stdout + clean_result.stderr)
+
+            readme = destination / "README.md"
+            original_readme = readme.read_text(encoding="utf-8")
+            readme.write_text(
+                original_readme + "\nJinja example: {{ user_name }} and {{UNRELATED_UPPERCASE}}\n",
+                encoding="utf-8",
+            )
+            jinja_result = subprocess.run(
+                command, cwd=destination, text=True, capture_output=True, check=False
+            )
+            self.assertEqual(0, jinja_result.returncode, jinja_result.stdout + jinja_result.stderr)
+            readme.write_text(original_readme + "\n{{PRJ_NAME}}\n", encoding="utf-8")
+            token_result = subprocess.run(
+                command, cwd=destination, text=True, capture_output=True, check=False
+            )
+            self.assertNotEqual(0, token_result.returncode)
+            readme.write_text(original_readme, encoding="utf-8")
+            docs = destination / "docs"
+            docs.mkdir(exist_ok=True)
+            (docs / "guide.md").write_text("{{APIAPP_NAME}}\n", encoding="utf-8")
+            docs_result = subprocess.run(
+                command, cwd=destination, text=True, capture_output=True, check=False
+            )
+            self.assertNotEqual(0, docs_result.returncode)
+            (docs / "guide.md").unlink()
+
+            custom_template = destination / "src" / "custom-tmpl"
+            custom_template.mkdir()
+            custom_token = custom_template / "fixture.txt"
+            custom_token.write_text("{{PRJ_NAME}}\n", encoding="utf-8")
+            custom_result = subprocess.run(
+                command, cwd=destination, text=True, capture_output=True, check=False
+            )
+            self.assertNotEqual(0, custom_result.returncode)
+            self.assertIn("Unresolved template tokens", custom_result.stderr)
+            custom_token.unlink()
+
     def test_tree_snapshot_detects_post_generation_drift(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
             destination = Path(temporary) / "base"
             result = self.run_generator(
                 [
-                    "bash",
-                    str(BASH_GENERATOR),
+                    sys.executable,
+                    str(GENERATOR),
                     "--profile",
                     "base",
                     "--name",
@@ -792,46 +1598,83 @@ class TemplateCatalogTests(unittest.TestCase):
     def test_generated_profile_layouts(self) -> None:
         expected_paths = {
             "base": ("src/.gitkeep", "tests/.gitkeep"),
-            "net": (
+            "roadmap": (
+                "docs/profile.md",
+                "tests/test_roadmap.py",
+                "tools/scripts/check-roadmap.py",
+            ),
+            "net": ("TemplateProject.slnx",),
+            "net-library": (
                 "TemplateProject.slnx",
                 "src/TemplateProject.Core/TemplateMarker.cs",
                 "tests/TemplateProject.Core/TemplateIntegrityTests.cs",
-                "build/TemplateProject.Core/.gitkeep",
             ),
             "net-cliapp": (
                 "src/TemplateProject.CliApp/Program.cs",
                 "tests/TemplateProject.CliApp/ProgramTests.cs",
-                "build/TemplateProject.CliApp/.gitkeep",
+            ),
+            "net-apiapp": (
+                "src/TemplateProject.Api/Program.cs",
+                "tests/TemplateProject.Api/HealthEndpointTests.cs",
+                "tools/docker/compose.yaml",
             ),
             "net-workerapp": (
                 "src/TemplateProject.WorkerApp/Program.cs",
                 "src/TemplateProject.WorkerApp/Worker.cs",
                 "tests/TemplateProject.WorkerApp/WorkerTests.cs",
-                "build/TemplateProject.WorkerApp/.gitkeep",
                 "tools/docker/compose.yaml",
             ),
             "net-webapp": (
                 "src/TemplateProject.WebApp/Pages/Index.cshtml",
                 "tests/TemplateProject.WebApp/HealthEndpointTests.cs",
-                "build/TemplateProject.WebApp/.gitkeep",
                 "tools/docker/compose.yaml",
             ),
             "net-desktopapp": (
                 "src/TemplateProject.DesktopApp/App.axaml",
                 "src/TemplateProject.DesktopApp/MainWindow.axaml",
                 "tests/TemplateProject.DesktopApp/ApplicationIdentityTests.cs",
-                "build/TemplateProject.DesktopApp/.gitkeep",
             ),
-            "python": (
-                "src/templateproject/__init__.py",
-                "tests/templateproject/test_package.py",
-                "build/templateproject/.gitkeep",
+            "mkdocs-site": (
+                "mkdocs.yml",
+                "requirements.txt",
+                "src/site/index.md",
+                "src/site/index_EN.md",
+                "tests/test_site.py",
+                "tools/docker/compose.yaml",
             ),
-            "unity": (
+            "net-unity": (
                 "src/TemplateProject/Assets/TemplateProject/Editor/TemplateBuild.cs",
                 "src/TemplateProject/Assets/TemplateProject/Scenes/Bootstrap.unity",
-                "tests/TemplateProject/unity-runner.env",
-                "build/TemplateProject/.gitkeep",
+                "tests/TemplateProject/unity-runner.json",
+            ),
+            "python": ("pyproject.toml", "docs/profiles/python.md"),
+            "python-library": (
+                "src/library/pyproject.toml",
+                "src/library/src/templateproject_library/__init__.py",
+                "tests/library/test_library.py",
+            ),
+            "python-cliapp": (
+                "src/cliapp/pyproject.toml",
+                "src/cliapp/src/templateproject_cli/cli.py",
+                "tests/cliapp/test_cliapp.py",
+            ),
+            "python-apiapp": (
+                "src/apiapp/pyproject.toml",
+                "src/apiapp/src/templateproject_api/urls.py",
+                "tests/apiapp/test_apiapp.py",
+                "tools/docker/compose.yaml",
+            ),
+            "python-webapp": (
+                "src/webapp/pyproject.toml",
+                "src/webapp/src/templateproject_web/urls.py",
+                "tests/webapp/test_webapp.py",
+                "tools/docker/compose.yaml",
+            ),
+            "python-workerapp": (
+                "src/workerapp/pyproject.toml",
+                "src/workerapp/src/templateproject_worker/__main__.py",
+                "tests/workerapp/test_workerapp.py",
+                "tools/docker/compose.yaml",
             ),
             "iac-base": (
                 "src/modules/.gitkeep",
@@ -839,6 +1682,8 @@ class TemplateCatalogTests(unittest.TestCase):
                 "tests/.gitkeep",
             ),
             "ansible": (
+                "docs/local-vm-contract.md",
+                "docs/local-vm-contract_EN.md",
                 ".ansible-lint",
                 "src/playbooks/.gitkeep",
                 "src/roles/.gitkeep",
@@ -852,14 +1697,14 @@ class TemplateCatalogTests(unittest.TestCase):
                 "tests/.gitkeep",
             ),
         }
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
             temporary_root = Path(temporary)
             for profile, paths in expected_paths.items():
                 destination = temporary_root / profile
                 result = self.run_generator(
                     [
-                        "bash",
-                        str(BASH_GENERATOR),
+                        sys.executable,
+                        str(GENERATOR),
                         "--profile",
                         profile,
                         "--name",
@@ -874,193 +1719,190 @@ class TemplateCatalogTests(unittest.TestCase):
                 if profile not in BUILD_COMPONENTS:
                     self.assertFalse((destination / "build").exists(), profile)
 
-    def test_generators_reject_nonempty_destination_and_retired_profiles(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            destination = Path(temporary) / "not-empty"
+    def test_generator_rejects_nonempty_destination_and_retired_profiles(self) -> None:
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+            root = Path(temporary)
+            destination = root / "not-empty"
             destination.mkdir()
-            (destination / "existing.txt").write_text("keep", encoding="utf-8")
-            file_destination = Path(temporary) / "destination-file"
+            marker = destination / "existing.txt"
+            marker.write_text("keep", encoding="utf-8")
+            file_destination = root / "destination-file"
             file_destination.write_text("keep-file", encoding="utf-8")
-            for command in (
-                [
-                    "bash",
-                    str(BASH_GENERATOR),
-                    "--profile",
-                    "base",
-                    "--name",
-                    "TemplateProject",
-                    "--destination",
-                    str(destination),
-                ],
-                [
-                    "pwsh",
-                    "-NoProfile",
-                    "-File",
-                    str(POWERSHELL_GENERATOR),
-                    "-Profile",
-                    "base",
-                    "-Name",
-                    "TemplateProject",
-                    "-Destination",
-                    str(destination),
-                ],
-            ):
-                self.assertNotEqual(0, self.run_generator(command).returncode)
-            self.assertEqual("keep", (destination / "existing.txt").read_text(encoding="utf-8"))
-            for command in (
-                [
-                    "bash",
-                    str(BASH_GENERATOR),
-                    "--profile",
-                    "base",
-                    "--name",
-                    "TemplateProject",
-                    "--destination",
-                    str(file_destination),
-                ],
-                [
-                    "pwsh",
-                    "-NoProfile",
-                    "-File",
-                    str(POWERSHELL_GENERATOR),
-                    "-Profile",
-                    "base",
-                    "-Name",
-                    "TemplateProject",
-                    "-Destination",
-                    str(file_destination),
-                ],
-            ):
-                self.assertNotEqual(0, self.run_generator(command).returncode)
+            for occupied in (destination, file_destination):
+                self.assertNotEqual(0, self.generate(occupied, "base").returncode)
+            self.assertEqual("keep", marker.read_text(encoding="utf-8"))
             self.assertEqual("keep-file", file_destination.read_text(encoding="utf-8"))
-            for retired_profile in ("iac", "net-consoleapp"):
-                result = self.run_generator(
-                    [
-                        "bash",
-                        str(BASH_GENERATOR),
-                        "--profile",
-                        retired_profile,
-                        "--name",
-                        "TemplateProject",
-                        "--destination",
-                        str(Path(temporary) / retired_profile),
-                    ]
-                )
+            for retired_profile in ("iac", "net-consoleapp", "unity"):
+                result = self.generate(root / retired_profile, retired_profile)
                 self.assertNotEqual(0, result.returncode, retired_profile)
+                self.assertIn("Unsupported profile", result.stderr)
+            for primary, extra, error_text in (
+                ("net-apiapp", "python-cliapp", "incompatible"),
+                ("python-apiapp", "net-unity", "incompatible"),
+                ("ansible", "salt", "incompatible"),
+                ("net-library", "net-library", "more than once"),
+                ("base", "net-apiapp", "base profile"),
+            ):
+                with self.subTest(primary=primary, extra=extra):
+                    candidate = root / f"invalid-{primary}-{extra}"
+                    result = self.generate(candidate, primary, extra)
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertIn(error_text, result.stdout + result.stderr)
+                    self.assertFalse(candidate.exists())
 
     def test_compose_scripts_and_linter_templates(self) -> None:
         for profile in PROFILES:
-            template = SOURCE / f"{profile}-template"
-            self.assertFalse(any(template.rglob("verify.ps1")), profile)
+            template = SOURCE / f"{profile}-tmpl"
+            for pattern in ("*.ps1", "*.sh"):
+                self.assertFalse(any(template.rglob(pattern)), profile)
         for yaml_file, script in (
-            ("verify.yaml", "verify.sh"),
-            ("build.yaml", "build.sh"),
-            ("tests.yaml", "tests.sh"),
+            ("verify.yaml", "verify.py"),
+            ("tests.yaml", "tests.py"),
         ):
-            content = (SOURCE / "base-template" / "tools" / "docker" / yaml_file).read_text(
+            content = (SOURCE / "base-tmpl" / "tools" / "docker" / yaml_file).read_text(
                 encoding="utf-8"
             )
             self.assertIn(f"tools/scripts/{script}", content)
+        for path in BUILD_PATHS:
+            self.assertFalse((SOURCE / "base-tmpl" / path).exists())
 
-        catalog_tests = (ROOT / "tools" / "scripts" / "tests.sh").read_text(encoding="utf-8")
+        catalog_tests = (ROOT / "tools" / "scripts" / "tests.py").read_text(encoding="utf-8")
         for command in (
             "unittest",
-            "shellcheck",
             "yamllint",
             "ruff",
-            "Invoke-ScriptAnalyzer",
         ):
             self.assertIn(command, catalog_tests)
-        self.assertIn("find .github tools src", catalog_tests)
         self.assertIn(
-            "python3 -m tools.build_catalog",
-            (ROOT / "tools" / "scripts" / "build.sh").read_text(encoding="utf-8"),
+            "tools.build_catalog",
+            (ROOT / "tools" / "scripts" / "build.py").read_text(encoding="utf-8"),
         )
         self.assertIn(
-            "jekyll build --disable-disk-cache",
-            (ROOT / "tools" / "scripts" / "build.sh").read_text(encoding="utf-8"),
+            "--disable-disk-cache",
+            (ROOT / "tools" / "scripts" / "build.py").read_text(encoding="utf-8"),
         )
 
-        for verify in SOURCE.glob("*-template/overlay/tools/scripts/verify.sh"):
+        for verify in SOURCE.glob("*-tmpl/overlay/tools/scripts/verify.py"):
             content = verify.read_text(encoding="utf-8")
-            self.assertNotIn("tools/scripts/build.sh", content)
-            self.assertNotIn("tools/scripts/tests.sh", content)
-        cli_tests = (
-            SOURCE / "net-cliapp-template" / "overlay" / "tools" / "scripts" / "tests.sh"
-        ).read_text(encoding="utf-8")
-        self.assertIn("dotnet run", cli_tests)
-        self.assertIn("grep -Fx", cli_tests)
-        self.assertEqual(1, cli_tests.count("dotnet run"))
+            self.assertNotIn("tools/scripts/build.py", content)
+            self.assertNotIn("tools/scripts/tests.py", content)
+        cli_scripts = SOURCE / "net-cliapp-tmpl/overlay/tools/scripts/profile-tests"
+        self.assertFalse(list(cli_scripts.glob("*.py")))
+        cli_runner = (SOURCE / "net-tmpl/overlay/tools/coverage/run.py").read_text(encoding="utf-8")
+        self.assertIn("cli_smoke.py", cli_runner)
+        self.assertIn('"--expected"', cli_runner)
+        self.assertNotIn("dotnet run", cli_runner)
         root_verify = (ROOT / "tools" / "docker" / "verify.yaml").read_text(encoding="utf-8")
         self.assertNotIn("TEMPLATE_BIND_MOUNT_ROOT", root_verify)
         root_tests = (ROOT / "tools" / "docker" / "tests.yaml").read_text(encoding="utf-8")
         self.assertIn("TEMPLATE_BIND_MOUNT_ROOT", root_tests)
-        self.assertIn("../../.cache/template-bind-mount", root_tests)
+        self.assertIn("../../.tmp/template-bind-mount", root_tests)
         root_build = (ROOT / "tools" / "docker" / "build.yaml").read_text(encoding="utf-8")
-        self.assertIn("../../build:/workspace/build", root_build)
+        self.assertIn("../../builds:/workspace/builds", root_build)
         base_preflight = (
-            SOURCE / "base-template" / "tools" / "scripts" / "verify-template.sh"
+            SOURCE / "base-tmpl" / "tools" / "scripts" / "verify_template.py"
         ).read_text(encoding="utf-8")
-        self.assertIn("git diff --cached --check", base_preflight)
+        self.assertIn("--cached", base_preflight)
+        self.assertIn("PRJ_NAME", base_preflight)
+        self.assertIn('".tmp"', base_preflight)
         self.assertNotIn("tools/docker/compose.yaml", base_preflight)
-        self.assertFalse((SOURCE / "base-template" / "tools" / "docker" / "compose.yaml").exists())
+        self.assertFalse((SOURCE / "base-tmpl" / "tools" / "docker" / "compose.yaml").exists())
         for profile, linter in (("ansible", "ansible-lint"), ("salt", "salt-lint")):
             tests = (
-                SOURCE / f"{profile}-template" / "overlay" / "tools" / "scripts" / "tests.sh"
+                SOURCE / f"{profile}-tmpl" / "overlay" / "tools" / "scripts" / "tests.py"
             ).read_text(encoding="utf-8")
             self.assertIn(linter, tests)
+            self.assertIn("unittest", tests)
             compose = (
-                SOURCE / f"{profile}-template" / "overlay" / "tools" / "docker" / "tests.yaml"
+                SOURCE / f"{profile}-tmpl" / "overlay" / "tools" / "docker" / "tests.yaml"
             ).read_text(encoding="utf-8")
-            self.assertIn("tools/scripts/tests.sh", compose)
+            self.assertIn("tools/scripts/tests.py", compose)
             self.assertIn(":ro", compose)
 
         unity_build = (
-            SOURCE / "unity-template" / "overlay" / "tools" / "scripts" / "build.sh"
+            SOURCE / "net-unity-tmpl" / "overlay" / "tools" / "scripts" / "build-unity.py"
         ).read_text(encoding="utf-8")
         self.assertIn("UNITY_BUILD_TARGET", unity_build)
         self.assertIn("-executeMethod", unity_build)
         self.assertIn(
             "UNITY_BUILD_TARGET",
-            (SOURCE / "unity-template" / "overlay" / "tools" / "docker" / "build.yaml").read_text(
+            (SOURCE / "net-unity-tmpl" / "fragments" / "compose-build-service.yaml").read_text(
                 encoding="utf-8"
             ),
         )
-        self.assertIn(
-            'Avalonia" Version="12.1.1',
-            (SOURCE / "net-desktopapp-template" / "overlay" / "Directory.Packages.props").read_text(
+        desktop_manifest = json.loads(
+            (SOURCE / "net-desktopapp-tmpl" / ".template" / "profile.json").read_text(
                 encoding="utf-8"
-            ),
+            )
+        )
+        self.assertEqual(
+            {
+                "Avalonia": "12.1.1",
+                "Avalonia.Desktop": "12.1.1",
+                "Avalonia.Headless": "12.1.1",
+                "Avalonia.Themes.Fluent": "12.1.1",
+            },
+            desktop_manifest["packageVersions"],
         )
         worker_dockerfile = (
-            SOURCE / "net-workerapp-template" / "overlay" / "tools" / "docker" / "Dockerfile"
+            SOURCE / "net-workerapp-tmpl" / "overlay" / "tools" / "docker" / "Dockerfile.worker"
         ).read_text(encoding="utf-8")
-        self.assertIn("mcr.microsoft.com/dotnet/runtime:10.0", worker_dockerfile)
-        self.assertIn("WorkerApp.dll", worker_dockerfile)
+        self.assertIn(
+            "mcr.microsoft.com/dotnet/runtime:{{DOTNET_RUNTIME_VERSION}}", worker_dockerfile
+        )
+        self.assertIn("{{WORKERAPP_NAME}}.dll", worker_dockerfile)
         worker_compose = (
-            SOURCE / "net-workerapp-template" / "overlay" / "tools" / "docker" / "compose.yaml"
+            SOURCE / "net-workerapp-tmpl" / "fragments" / "compose-service.yaml"
         ).read_text(encoding="utf-8")
-        self.assertIn('kill -0 1', worker_compose)
+        self.assertIn("kill -0 1", worker_compose)
         self.assertNotIn("ports:", worker_compose)
         web_dockerfile = (
-            SOURCE / "net-webapp-template" / "overlay" / "tools" / "docker" / "Dockerfile"
+            SOURCE / "net-webapp-tmpl" / "overlay" / "tools" / "docker" / "Dockerfile.web"
         ).read_text(encoding="utf-8")
-        self.assertIn("mcr.microsoft.com/dotnet/aspnet:10.0", web_dockerfile)
+        self.assertIn("mcr.microsoft.com/dotnet/aspnet:{{DOTNET_RUNTIME_VERSION}}", web_dockerfile)
         self.assertIn("ASPNETCORE_URLS=http://+:8080", web_dockerfile)
-        web_compose = (
-            SOURCE / "net-webapp-template" / "overlay" / "tools" / "docker" / "compose.yaml"
-        ).read_text(encoding="utf-8")
-        self.assertIn("SERVER_PORT", web_compose)
+        web_compose = (SOURCE / "net-webapp-tmpl" / "fragments" / "compose-service.yaml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("{{COMPOSE_PORTS}}", web_compose)
         self.assertIn("/health", web_compose)
-        powershell_generator = POWERSHELL_GENERATOR.read_text(encoding="utf-8")
-        self.assertIn("GetTempPath", powershell_generator)
-        self.assertIn("FileMode]::CreateNew", powershell_generator)
-        bash_generator = BASH_GENERATOR.read_text(encoding="utf-8")
-        self.assertIn("mktemp -d", bash_generator)
-        self.assertIn("set -C", bash_generator)
-        self.assertNotIn("-mindepth", bash_generator)
+        api_dockerfile = (
+            SOURCE / "net-apiapp-tmpl" / "overlay" / "tools" / "docker" / "Dockerfile.api"
+        ).read_text(encoding="utf-8")
+        self.assertIn("mcr.microsoft.com/dotnet/aspnet:{{DOTNET_RUNTIME_VERSION}}", api_dockerfile)
+        api_compose = (SOURCE / "net-apiapp-tmpl" / "fragments" / "compose-service.yaml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("{{COMPOSE_PORTS}}", api_compose)
+        self.assertIn("/health", api_compose)
+        mkdocs_manifest = json.loads(
+            (SOURCE / "mkdocs-site-tmpl" / ".template" / "profile.json").read_text(encoding="utf-8")
+        )
+        self.assertIn(
+            "tools/docker/compose.yaml",
+            {requirement["path"] for requirement in mkdocs_manifest["pathRequirements"]},
+        )
+        self.assertTrue(
+            (SOURCE / "mkdocs-site-tmpl" / "overlay" / "tools/docker/Dockerfile.runtime").is_file()
+        )
+        mkdocs_tests = (
+            SOURCE / "mkdocs-site-tmpl" / "overlay" / "tools/scripts/tests.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn("unittest", mkdocs_tests)
+        for pattern in ("*.ps1", "*.sh"):
+            self.assertFalse(any((ROOT / "tools").rglob(pattern)))
 
     def test_git_diff_has_no_whitespace_errors(self) -> None:
+        if not shutil.which("git"):
+            self.skipTest("git is unavailable")
+        probe = subprocess.run(
+            ["git", "-C", str(ROOT), "rev-parse", "--is-inside-work-tree"],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if probe.returncode != 0 or probe.stdout.strip() != "true":
+            self.skipTest("catalog is not in a Git worktree")
         for command in (
             ["git", "-C", str(ROOT), "diff", "--check"],
             ["git", "-C", str(ROOT), "diff", "--cached", "--check"],

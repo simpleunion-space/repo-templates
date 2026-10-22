@@ -1,48 +1,83 @@
 # Repository Template Catalog
 
-This catalog contains a neutral base template and profile overlays under `src`. A new repository is created from `base-template` plus exactly one final profile.
+This catalog contains a neutral base template and profile overlays under `src`. A new repository is created from `base-tmpl`, one primary profile, and optional profiles from the same .NET or Python branch.
 
 ## Templates
 
 | Directory | Purpose |
 | --- | --- |
-| src/base-template | Shared documentation, safety rules, and basic structure. |
-| src/net-template | .NET 10 solution, library, and unit tests. |
-| src/net-cliapp-template | A .NET CLI application on the net library. |
-| src/net-workerapp-template | A long-running .NET Worker application on the net library. |
-| src/net-webapp-template | A .NET Razor Pages application on the net library. |
-| src/net-desktopapp-template | A cross-platform Avalonia application on the net library. |
-| src/python-template | A src Python package with pytest and Ruff. |
-| src/unity-template | A C# Unity client with EditMode tests. |
-| src/iac-base-template | A tool-neutral IaC base. |
-| src/ansible-template | Ansible on top of the IaC base. |
-| src/salt-template | Salt on top of the IaC base. |
+| src/base-tmpl | Shared documentation, safety rules, and basic structure. |
+| src/net-tmpl | Shared .NET 10 foundation: SDK settings, solution, and central package management without components. |
+| src/net-library-tmpl | Optional `*.Core` library and paired xUnit project. |
+| src/net-cliapp-tmpl | .NET CLI application with a launch smoke test. |
+| src/net-apiapp-tmpl | ASP.NET Core HTTP API and integration test. |
+| src/net-webapp-tmpl | ASP.NET Core Razor Pages application and integration test. |
+| src/net-workerapp-tmpl | Long-running .NET Worker application without API or UI. |
+| src/net-desktopapp-tmpl | Cross-platform Avalonia application; GUI runs on the host. |
+| src/net-unity-tmpl | Unity client with its own Editor, composable with .NET profiles. |
+| src/mkdocs-site-tmpl | MkDocs Material documentation site, not a Python package. |
+| src/roadmap-tmpl | Plans and local link validation. |
+| src/python-tmpl | Shared Python foundation with pytest, Ruff, and common scripts. |
+| src/python-library-tmpl | Optional reusable Python library. |
+| src/python-cliapp-tmpl | Typer command-line application. |
+| src/python-apiapp-tmpl | Django REST Framework HTTP API. |
+| src/python-webapp-tmpl | Django HTML application. |
+| src/python-workerapp-tmpl | Long-running Python Worker without queues. |
+| src/iac-base-tmpl | A tool-neutral IaC base. |
+| src/ansible-tmpl | Ansible on top of the IaC base. |
+| src/salt-tmpl | Salt on top of the IaC base. |
 
 ## Create a project
 
-On Windows, run `make/New-RepositoryFromTemplate.ps1`; on Linux and macOS, run `make/New-RepositoryFromTemplate.sh`. Both generators take a profile, name, and empty destination directory; they compose and validate the result in a private temporary directory, then publish the completed tree without overwriting user files. Neither initializes Git nor runs external commands. Linux and macOS can use `make -f make/Makefile generate-bash`; Windows can use `generate-powershell`.
+From the catalog root on Windows, Linux, or macOS, run `make -f make/Makefile generate PROFILE=base NAME=Demo DESTINATION=.tmp/demo`. Make targets use Python 3.12 and Docker Compose. Override the Python interpreter with `PYTHON`. Generation leaves Git initialization to the project owner.
+
+`VERSION` stores the catalog release. The generator records applied profile versions, the recipe, and the effective path requirements in root `templates.json`. Select a local Git release tag with `CATALOG_VERSION`.
+
+See the [updater guide](docs/template-update.md).
+
+Combine profiles in either the .NET or Python branch with `PROFILE` and comma-separated `WITH_PROFILES`, for example `PROFILE=net-apiapp WITH_PROFILES=net-webapp,net-workerapp,net-library`. The shared foundation is applied once. Generate Ansible and Salt separately.
+
+Set `COMPONENTS` to a comma-separated list of `profile=name` entries for named components. See [examples](docs/experimental-generator_EN.md).
+
+`net-library` is referenced by selected .NET applications through `ProjectReference` only when explicitly selected. `net-unity` uses the Unity Editor and does not automatically reference `net-library`. Python applications automatically install and import `python-library` when it is selected with them. Python API and Web run as separate Django services; Worker runs as a separate process. Django scaffolds add no models, migrations, or external database.
+
+Set a separate API name with `APIAPP_NAME` and a Worker name with `WORKERAPP_NAME`. The defaults are `<name>.Api` and `<name>.WorkerApp`. For .NET generation with `PROFILE`, `NAME`, `APIAPP_NAME`, and `WORKERAPP_NAME` must begin with a Latin letter and use valid dot-separated C# identifiers such as `Company.Product`.
+
+For .NET profiles, `DOTNET_SDK_VERSION` selects a `10.0` SDK for both `global.json` and Docker, and `TARGET_FRAMEWORK` accepts `net10.0`. For Python profiles, `PYTHON_VERSION` selects the image, minimum component version, and Ruff target.
 
 ## VS Code and .NET solution
 
-Every generated repository receives a root `{{PROJECT_NAME}}.code-workspace` file: it opens the current folder, excludes derived directories from the explorer, search, and watcher, and recommends extensions for the selected profile. Recommendations neither install extensions nor run builds. For .NET profiles, `{{PROJECT_NAME}}.slnx` is in the generated repository root; projects remain in `src/` and `tests/`.
+Every generated repository receives a root `{{PRJ_NAME}}.code-workspace` file: it opens the current folder, excludes derived directories from the explorer, search, and watcher, and recommends extensions for the selected profile. Recommendations neither install extensions nor run builds. For .NET profiles, `{{PRJ_NAME}}.slnx` is in the generated repository root; projects remain in `src/` and `tests/`.
+
+`make -f make/Makefile verify`, `make -f make/Makefile tests`, and `make -f make/Makefile build` run services for the selected .NET components. `net-unity` defaults to Unity `6000.3.28f1`. Container builds and tests require a matching GameCI image, a Unity Personal license file on the host, and Unity ID credentials. Set `UNITY_LICENSE_FILE` to select an explicit ULF path. Native builds use an installed Unity Editor with the target platform module. iOS requires macOS and Xcode.
+
+Russian documentation is required; English documentation is optional.
 
 ## Validate the catalog
 
-Run `docker compose -f tools/docker/verify.yaml run --rm verify` for the base
-preflight and static catalog contract, `docker compose -f tools/docker/tests.yaml
-run --rm tests` for unittests and linters, then `docker compose -f
-tools/docker/build.yaml run --rm build`. Validation compares PowerShell and Bash
-output in temporary directories without building generated projects. Build creates
-local `build/catalog` and `build/site`: a catalog snapshot archive, manifest,
+Run `make -f make/Makefile verify`, `make -f make/Makefile tests`, and
+`make -f make/Makefile build`. Tests cover manifests, generated layouts, updates,
+and linters. Build creates
+local `builds/catalog/debug` and `builds/site/debug`: a catalog snapshot archive, manifest,
 `SHA256SUMS`, and Jekyll site. It is not a GitHub Release.
 
-Every generated repository requires `src`, `make`, `tests`, and `tools`; `docs` and `build` are optional. An optional directory is created only when it has real files, and `.gitkeep` is not content. .NET, Python, and Unity maintain matching src/tests components; IaC, Ansible, and Salt leave tests empty with `.gitkeep`. `build/<component>` is required only for .NET, Python, and Unity profiles. Docker Compose is the single source of behaviour for `verify`, `build`, and `tests`; only profiles with a long-running runtime service add `tools/docker/compose.yaml`. On Windows, Linux, and macOS, run checks with Compose commands, while `tools/scripts/*.sh` are internal container entrypoints.
+Every generated repository requires `src`, `make`, `tests`, `tools`, and `docs`. `make -f make/Makefile verify` checks the local `templates.json` contract and profile rules using only the generated repository and its verification image. Components have matching `src/` and `tests/` directories. Builds write `builds/<component>/<config>`. .NET API/Web/Worker, Python API/Web/Worker, and MkDocs preview add `tools/docker/compose.yaml`.
 
-The `repo-template` root itself meets the mandatory `base-template` contract. Its extensions are `src/*-template`, catalog unittests, generators in `make/`, and root-only `.github`; `build/catalog` and `build/site` are created only by the local build and are not tracked by Git. Root-only extensions also include the expanded Docker toolchain, `.yamllint`, GitHub Pages/Release/Issue/PR configuration, and Jekyll documentation; none is copied into generated repositories.
+The `repo-template` root itself meets the mandatory `base-tmpl` contract. Its extensions are `src/*-tmpl`, catalog unittests, generators in `tools/generators/`, and root-only `.github`; `builds/catalog/debug` and `builds/site/debug` are created only by the local build and are not tracked by Git. Root-only extensions also include the expanded Docker toolchain, `.yamllint`, GitHub Pages/Release/Issue/PR configuration, and Jekyll documentation; none is copied into generated repositories.
 See AGENTS_EN.md for agent operating rules.
 
-## GitHub
+## Hosting platforms
 
-GitHub integration belongs only to this catalog, not to `src/*-template` or repositories generated from it. `Documentation Pages` builds and publishes `docs/` from `master` or by manual dispatch. Pushing a complete SemVer `vX.Y.Z` tag, including prerelease and build metadata, runs Compose checks, creates or resumes a draft GitHub Release with a catalog archive, and publishes it after provenance attestation. There is no publication to NuGet, PyPI, or infrastructure.
+GitHub Pages, GitLab Pages, and GitVerse Pages publish the documentation from `docs/`. [Hosting setup](docs/hosting_EN.md)
 
-For pull requests, use the bilingual manual checklist in `.github/PULL_REQUEST_TEMPLATE.md`; there are no required GitHub checks. Feedback is available only through bilingual Issue Forms: bug reports and feature requests. Blank Issues are disabled, and labels and automatic routing are not used. The owner selects `GitHub Actions` as the GitHub Pages source once; see [docs/github_EN.md](docs/github_EN.md) for Pages, release, and form details.
+On GitVerse and GitFlic, open the Markdown template and copy it into the description. GitLab offers the same templates when you create an issue or merge request.
+
+[Feature](.gitlab/issue_templates/Feature.md) · [Bug](.gitlab/issue_templates/Bug.md) · [Merge request](.gitlab/merge_request_templates/Default.md)
+
+On GitHub, select **Feature request** or **Bug report** when opening an issue. Pull requests use the bilingual checklist. [GitHub forms](docs/github_EN.md)
+
+Push one annotated SemVer `vX.Y.Z` tag to GitHub, GitLab, and GitVerse to trigger a release build and publication on each platform. [Release instructions](docs/releases_EN.md)
+
+The shared Make targets are `help`, `verify`, `build`, `tests`, `up`, and `down`. `build` uses the profile's build Compose file or `BUILD_COMPOSE_FILE`. A build only applies when that file exists. `CONFIG=Release` selects Release instead of Debug. `up/down` call Compose directly for `local` by default, and `ENV=local_docker` selects a rebuild on startup. Catalog-only targets are `generate`, `update-plan`, `update-apply`, and `update-recover`.
+
+Final reports go to reports/<check>/<run>/report.md. XML, JSON and logs belong in .tmp/. The Ansible profile documents the optional Local VM integration.

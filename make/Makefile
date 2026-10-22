@@ -1,35 +1,37 @@
-.PHONY: help verify build tests up down generate-powershell generate-bash
+RUNTIME_SERVICE := workspace
+LOCAL_DOCKER_DOWN := down
+HELP_EXTRA := @echo Catalog commands: generate, update-plan, update-apply, update-recover
+include make/common.mk
+
+.PHONY: generate update-plan update-apply update-recover
 
 PROFILE ?= base
+WITH_PROFILES ?=
+COMPONENTS ?=
+CATALOG_VERSION ?=
 NAME ?=
 DESTINATION ?=
-DOTNET_SDK_VERSION ?= 10.0.302
-TARGET_FRAMEWORK ?= net10.0
-PYTHON_VERSION ?= 3.12
-UNITY_VERSION ?= 6000.3.17f1
+APIAPP_NAME ?=
+WORKERAPP_NAME ?=
 
-help:
-	@printf '%s\n' 'Targets: verify, build, tests, up, down, generate-powershell, generate-bash'
+export TEMPLATE_NAMED_COMPONENTS := $(COMPONENTS)
+export TEMPLATE_NAMED_PROJECT := $(NAME)
+export TEMPLATE_NAMED_DESTINATION := $(DESTINATION)
+export TEMPLATE_CATALOG_VERSION := $(CATALOG_VERSION)
+export TEMPLATE_NAMED_DOTNET_SDK := $(DOTNET_SDK_VERSION)
+export TEMPLATE_NAMED_TARGET_FRAMEWORK := $(TARGET_FRAMEWORK)
+export TEMPLATE_NAMED_PYTHON_VERSION := $(PYTHON_VERSION)
+export TEMPLATE_NAMED_UNITY_VERSION := $(UNITY_VERSION)
+export TEMPLATE_NAMED_WITH_PROFILES := $(WITH_PROFILES)
+export TEMPLATE_NAMED_PROFILE := $(PROFILE)
+export TEMPLATE_APIAPP_NAME := $(APIAPP_NAME)
+export TEMPLATE_WORKERAPP_NAME := $(WORKERAPP_NAME)
+export TEMPLATE_UPDATE_PROJECT := $(PROJECT)
+export TEMPLATE_UPDATE_TO := $(TO)
+export TEMPLATE_UPDATE_PLAN := $(PLAN)
 
-verify:
-	docker compose -f tools/docker/verify.yaml run --rm verify
+generate:
+	@"$(PYTHON)" tools/generators/generate_repository.py --from-make
 
-build:
-	docker compose -f tools/docker/build.yaml run --rm build
-
-tests:
-	docker compose -f tools/docker/tests.yaml run --rm tests
-
-up:
-	docker compose -f tools/docker/compose.yaml up -d workspace
-
-down:
-	docker compose -f tools/docker/compose.yaml down
-
-generate-powershell:
-	@test -n "$(NAME)" && test -n "$(DESTINATION)" || (printf '%s\n' 'NAME and DESTINATION are required.' >&2; exit 2)
-	pwsh -NoProfile -File make/New-RepositoryFromTemplate.ps1 -Profile "$(PROFILE)" -Name "$(NAME)" -Destination "$(DESTINATION)" -DotnetSdkVersion "$(DOTNET_SDK_VERSION)" -TargetFramework "$(TARGET_FRAMEWORK)" -PythonVersion "$(PYTHON_VERSION)" -UnityVersion "$(UNITY_VERSION)"
-
-generate-bash:
-	@test -n "$(NAME)" && test -n "$(DESTINATION)" || (printf '%s\n' 'NAME and DESTINATION are required.' >&2; exit 2)
-	bash make/New-RepositoryFromTemplate.sh --profile "$(PROFILE)" --name "$(NAME)" --destination "$(DESTINATION)" --dotnet-sdk-version "$(DOTNET_SDK_VERSION)" --target-framework "$(TARGET_FRAMEWORK)" --python-version "$(PYTHON_VERSION)" --unity-version "$(UNITY_VERSION)"
+update-plan update-apply update-recover:
+	@"$(PYTHON)" tools/generators/update_repository.py --from-make $(@:update-%=%)

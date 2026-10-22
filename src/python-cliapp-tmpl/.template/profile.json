@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 2,
+  "id": "python-cliapp",
+  "parentProfile": "python",
+  "requiredBaseSchemaVersion": 2,
+  "requiredParentSchemaVersion": 2,
+  "compositionGroup": "python-components",
+  "compositionOrder": 20,
+  "requiredTokens": [
+    "PRJ_NAME",
+    "PROJECT_SLUG",
+    "PYTHON_PACKAGE",
+    "PYTHON_VERSION"
+  ],
+  "removePaths": [
+    "src/.gitkeep",
+    "tests/.gitkeep"
+  ],
+  "pathRequirements": [
+    {
+      "path": "tests/cliapp",
+      "kind": "directory",
+      "status": "required"
+    },
+    {
+      "path": "src/cliapp",
+      "kind": "directory",
+      "status": "required"
+    },
+    {
+      "path": "src/cliapp/pyproject.toml",
+      "kind": "file",
+      "status": "required"
+    }
+  ],
+  "fragments": [
+    {
+      "source": "fragments/AGENTS.md",
+      "target": "AGENTS.md"
+    }
+  ]
+}

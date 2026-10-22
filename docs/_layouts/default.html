@@ -7,8 +7,17 @@
   </head>
   <body>
     <nav>
-      <a href="{{ '/index.html' | relative_url }}">Русский</a>
-      <a href="{{ '/index_EN.html' | relative_url }}">English</a>
+      {% assign url_segments = page.url | split: '/' %}
+      {% assign last_character = page.url | slice: -1, 1 %}
+      {%- capture site_root -%}
+        {%- for segment in url_segments -%}
+          {%- if segment != '' -%}
+            {%- if last_character == '/' or forloop.last == false -%}../{%- endif -%}
+          {%- endif -%}
+        {%- endfor -%}
+      {%- endcapture -%}
+      <a href="{{ site_root | default: './' }}" lang="ru">Русский</a>
+      <a href="{{ site_root | default: './' }}index_EN/" lang="en">English</a>
     </nav>
     <main>
       {{ content }}

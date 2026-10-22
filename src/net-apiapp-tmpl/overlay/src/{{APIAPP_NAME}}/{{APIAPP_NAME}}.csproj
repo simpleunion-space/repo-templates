@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <AssemblyName>{{APIAPP_NAME}}</AssemblyName>
+    <RootNamespace>{{APIAPP_NAME}}</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    {{CORE_PROJECT_REFERENCE}}
+  </ItemGroup>
+</Project>

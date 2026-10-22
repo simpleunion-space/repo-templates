@@ -4,20 +4,18 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "repo-templates"
-version = "1.1.0"
+dynamic = ["version", "optional-dependencies"]
 description = "Catalog build tooling for the SimpleUnion repository template catalog."
 readme = "README_EN.md"
 requires-python = ">=3.12,<3.13"
 dependencies = []
 
-[project.optional-dependencies]
-dev = [
-    "ruff==0.16.5",
-    "yamllint==1.37.1",
-]
-
 [tool.setuptools]
 packages = ["tools"]
+
+[tool.setuptools.dynamic]
+version = {file = ["VERSION"]}
+optional-dependencies.dev = {file = ["tools/docker/requirements-dev.txt"]}
 
 [tool.ruff]
 target-version = "py312"

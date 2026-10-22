@@ -1,0 +1,11 @@
+name: "{{PROJECT_SLUG}}"
+
+services:
+  tests:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    working_dir: /workspace
+    command: ["python3", "tools/scripts/tests.py"]
+    volumes:
+      - ../..:/workspace:ro

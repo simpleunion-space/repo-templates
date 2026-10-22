@@ -1,0 +1,106 @@
+{
+  "schemaVersion": 2,
+  "id": "net",
+  "parentProfile": "base",
+  "requiredBaseSchemaVersion": 2,
+  "requiredParentSchemaVersion": 2,
+  "compositionGroup": "net-components",
+  "compositionOrder": 0,
+  "requiredTokens": [
+    "PRJ_NAME",
+    "PROJECT_SLUG",
+    "DOTNET_SDK_VERSION",
+    "TARGET_FRAMEWORK"
+  ],
+  "fragments": [
+    {
+      "source": "fragments/.gitignore",
+      "target": ".gitignore"
+    },
+    {
+      "source": "fragments/.editorconfig",
+      "target": ".editorconfig"
+    },
+    {
+      "source": "fragments/.dockerignore",
+      "target": ".dockerignore"
+    },
+    {
+      "source": "fragments/AGENTS.md",
+      "target": "AGENTS.md"
+    }
+  ],
+  "removePaths": [],
+  "pathRequirements": [
+    {
+      "path": "tools/scripts/build.py",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/docker/build.yaml",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "{{PRJ_NAME}}.slnx",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/coverage/gate.py",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/coverage/run.py",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/coverage/policy.json",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/coverage/merge.py",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/docker/Dockerfile.sdk",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "docs/coverage.md",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/coverage/cli_smoke.py",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/coverage/cli_target.py",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "global.json",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "Directory.Build.props",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "Directory.Packages.props",
+      "kind": "file",
+      "status": "required"
+    }
+  ]
+}

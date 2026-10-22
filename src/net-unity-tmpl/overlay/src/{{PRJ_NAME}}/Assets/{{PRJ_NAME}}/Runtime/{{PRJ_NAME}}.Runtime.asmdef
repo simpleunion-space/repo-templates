@@ -1,0 +1,14 @@
+{
+  "name": "{{PRJ_NAME}}.Runtime",
+  "rootNamespace": "{{PRJ_NAME}}.Runtime",
+  "references": [],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

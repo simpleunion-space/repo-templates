@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <AssemblyName>{{PRJ_NAME}}.WebApp</AssemblyName>
+    <RootNamespace>{{PRJ_NAME}}.WebApp</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    {{CORE_PROJECT_REFERENCE}}
+  </ItemGroup>
+</Project>

@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 2,
+  "id": "net-desktopapp",
+  "parentProfile": "net",
+  "requiredBaseSchemaVersion": 2,
+  "requiredParentSchemaVersion": 2,
+  "compositionGroup": "net-components",
+  "compositionOrder": 60,
+  "requiredTokens": [
+    "PRJ_NAME",
+    "PROJECT_SLUG",
+    "DOTNET_SDK_VERSION",
+    "TARGET_FRAMEWORK"
+  ],
+  "packageVersions": {
+    "Avalonia": "12.1.1",
+    "Avalonia.Desktop": "12.1.1",
+    "Avalonia.Headless": "12.1.1",
+    "Avalonia.Themes.Fluent": "12.1.1"
+  },
+  "fragments": [
+    {
+      "source": "fragments/AGENTS.md",
+      "target": "AGENTS.md"
+    }
+  ],
+  "removePaths": [],
+  "pathRequirements": [
+    {
+      "path": "src/{{PRJ_NAME}}.DesktopApp",
+      "kind": "directory",
+      "status": "required"
+    },
+    {
+      "path": "src/{{PRJ_NAME}}.DesktopApp/{{PRJ_NAME}}.DesktopApp.csproj",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tests/{{PRJ_NAME}}.DesktopApp",
+      "kind": "directory",
+      "status": "required"
+    },
+    {
+      "path": "tests/{{PRJ_NAME}}.DesktopApp/{{PRJ_NAME}}.DesktopApp.Tests.csproj",
+      "kind": "file",
+      "status": "required"
+    }
+  ]
+}

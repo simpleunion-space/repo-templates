@@ -2,15 +2,17 @@
 layout: default
 title: Каталог шаблонов репозиториев
 lang: ru
+permalink: /
 ---
 
 # Каталог шаблонов репозиториев
 
-Документация к каталогу нейтрального base-template и профильных overlay.
+Документация к каталогу нейтрального base-tmpl и профильных overlay.
 
-- [Обзор](README.md)
-- [Архитектура](architecture.md)
-- [Разработка и проверки](development.md)
-- [English version](index_EN.md)
-
-GitHub Pages публикует эту документацию только после успешного workflow из ветки `master`.
+- [Обзор](overview/)
+- [Архитектура](architecture/)
+- [Разработка и проверки](development/)
+- [Покрытие инструментов каталога](root-coverage/)
+- [Первичное применение шаблона](template-adoption/)
+- [Настройка площадок](hosting/)
+- [Выпуски каталога](releases/)

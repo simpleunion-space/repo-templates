@@ -1,0 +1,43 @@
+{
+  "folders": [
+    {
+      "path": "."
+    }
+  ],
+  "settings": {
+    "files.exclude": {
+      "**/.cache": true,
+      "**/bin": true,
+      "**/builds": true,
+      "**/Library": true,
+      "**/Logs": true,
+      "**/obj": true,
+      "**/Temp": true
+    },
+    "search.exclude": {
+      "**/.cache": true,
+      "**/bin": true,
+      "**/builds": true,
+      "**/Library": true,
+      "**/Logs": true,
+      "**/obj": true,
+      "**/Temp": true
+    },
+    "files.watcherExclude": {
+      "**/.cache/**": true,
+      "**/bin/**": true,
+      "**/builds/**": true,
+      "**/Library/**": true,
+      "**/Logs/**": true,
+      "**/obj/**": true,
+      "**/Temp/**": true
+    }
+  },
+  "extensions": {
+    "recommendations": [
+      "editorconfig.editorconfig",
+      "redhat.vscode-yaml",
+      "redhat.ansible"
+    ]
+  }
+}

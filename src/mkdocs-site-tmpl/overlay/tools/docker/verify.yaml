@@ -1,0 +1,11 @@
+name: "{{PROJECT_SLUG}}"
+
+services:
+  verify:
+    build:
+      context: ../..
+      dockerfile: tools/docker/Dockerfile
+    working_dir: /workspace
+    command: ["python", "tools/scripts/verify.py"]
+    volumes:
+      - ../..:/workspace:ro

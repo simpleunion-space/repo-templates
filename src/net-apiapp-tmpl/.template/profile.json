@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 2,
+  "id": "net-apiapp",
+  "parentProfile": "net",
+  "requiredBaseSchemaVersion": 2,
+  "requiredParentSchemaVersion": 2,
+  "requiredTokens": [
+    "PRJ_NAME",
+    "PROJECT_SLUG",
+    "DOTNET_SDK_VERSION",
+    "TARGET_FRAMEWORK",
+    "APIAPP_NAME"
+  ],
+  "compositionGroup": "net-components",
+  "compositionOrder": 10,
+  "packageVersions": {
+    "Microsoft.AspNetCore.Mvc.Testing": "10.0.0"
+  },
+  "composeService": {
+    "name": "api",
+    "file": "fragments/compose-service.yaml",
+    "port": "127.0.0.1:${API_PORT:-8081}:8080"
+  },
+  "fragments": [
+    {
+      "source": "fragments/AGENTS.md",
+      "target": "AGENTS.md"
+    }
+  ],
+  "removePaths": [
+    "src/.gitkeep",
+    "tests/.gitkeep"
+  ],
+  "pathRequirements": [
+    {
+      "path": "tools/docker/compose.yaml",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "src/{{APIAPP_NAME}}",
+      "kind": "directory",
+      "status": "required"
+    },
+    {
+      "path": "src/{{APIAPP_NAME}}/{{APIAPP_NAME}}.csproj",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tests/{{APIAPP_NAME}}",
+      "kind": "directory",
+      "status": "required"
+    },
+    {
+      "path": "tests/{{APIAPP_NAME}}/{{APIAPP_NAME}}.Tests.csproj",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/docker/Dockerfile.api",
+      "kind": "file",
+      "status": "required"
+    }
+  ]
+}

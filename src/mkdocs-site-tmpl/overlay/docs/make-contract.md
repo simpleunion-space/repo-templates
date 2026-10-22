@@ -1,0 +1,1 @@
+Make-команды — `help`, `verify`, `build CONFIG=Debug|Release`, `tests`, `up/down ENV=local|local_docker`. Цель `build` собирает статический сайт в `builds/site/debug` или `builds/site/release`. Образ среды создаёт Docker Compose при запуске стенда. `ENV=local_docker` пересобирает его при запуске. Для инфраструктурного прогона `LOCAL_VM=1` используйте Ansible-репозиторий.

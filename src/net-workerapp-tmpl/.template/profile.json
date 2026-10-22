@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 2,
+  "id": "net-workerapp",
+  "parentProfile": "net",
+  "requiredBaseSchemaVersion": 2,
+  "requiredParentSchemaVersion": 2,
+  "requiredTokens": [
+    "PRJ_NAME",
+    "PROJECT_SLUG",
+    "DOTNET_SDK_VERSION",
+    "TARGET_FRAMEWORK",
+    "WORKERAPP_NAME"
+  ],
+  "compositionGroup": "net-components",
+  "compositionOrder": 30,
+  "packageVersions": {
+    "Microsoft.Extensions.Hosting": "10.0.0"
+  },
+  "composeService": {
+    "name": "worker",
+    "file": "fragments/compose-service.yaml"
+  },
+  "fragments": [
+    {
+      "source": "fragments/AGENTS.md",
+      "target": "AGENTS.md"
+    }
+  ],
+  "removePaths": [],
+  "pathRequirements": [
+    {
+      "path": "tools/docker/compose.yaml",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "src/{{WORKERAPP_NAME}}",
+      "kind": "directory",
+      "status": "required"
+    },
+    {
+      "path": "src/{{WORKERAPP_NAME}}/{{WORKERAPP_NAME}}.csproj",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tests/{{WORKERAPP_NAME}}",
+      "kind": "directory",
+      "status": "required"
+    },
+    {
+      "path": "tests/{{WORKERAPP_NAME}}/{{WORKERAPP_NAME}}.Tests.csproj",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/docker/Dockerfile.worker",
+      "kind": "file",
+      "status": "required"
+    }
+  ]
+}

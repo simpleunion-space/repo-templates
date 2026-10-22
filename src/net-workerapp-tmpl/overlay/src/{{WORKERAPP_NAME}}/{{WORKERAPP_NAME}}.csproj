@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk.Worker">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>{{WORKERAPP_NAME}}</AssemblyName>
+    <RootNamespace>{{WORKERAPP_NAME}}</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    {{CORE_PROJECT_REFERENCE}}
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+  </ItemGroup>
+</Project>

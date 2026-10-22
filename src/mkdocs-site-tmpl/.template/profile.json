@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 2,
+  "id": "mkdocs-site",
+  "parentProfile": "base",
+  "requiredBaseSchemaVersion": 2,
+  "requiredParentSchemaVersion": 2,
+  "requiredTokens": [
+    "PRJ_NAME",
+    "PROJECT_SLUG",
+    "PYTHON_VERSION"
+  ],
+  "fragments": [
+    {
+      "source": "fragments/.dockerignore",
+      "target": ".dockerignore"
+    },
+    {
+      "source": "fragments/AGENTS.md",
+      "target": "AGENTS.md"
+    }
+  ],
+  "removePaths": [
+    "tests/.gitkeep",
+    "src/.gitkeep"
+  ],
+  "pathRequirements": [
+    {
+      "path": "tools/scripts/build.py",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/docker/build.yaml",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "mkdocs.yml",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "requirements.txt",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "src/site/index.md",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "src/site/index_EN.md",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tests/test_site.py",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/docker/compose.yaml",
+      "kind": "file",
+      "status": "required"
+    }
+  ]
+}

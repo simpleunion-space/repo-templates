@@ -1,0 +1,12 @@
+FROM python:{{PYTHON_VERSION}}-slim AS build
+
+WORKDIR /site
+COPY requirements.txt .
+RUN python -m pip install --no-cache-dir -r requirements.txt
+COPY mkdocs.yml .
+COPY src/site ./src/site
+RUN mkdocs build --strict --site-dir /out
+
+FROM nginx:1.30-alpine
+COPY --from=build /out/ /usr/share/nginx/html/
+EXPOSE 80
