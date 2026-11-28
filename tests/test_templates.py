@@ -594,14 +594,9 @@ class TemplateCatalogTests(unittest.TestCase):
         }
         self.assertEqual(set(), unexpected_token_paths)
 
-    def test_gitlab_templates_match_github_and_pages_use_default_branch(self) -> None:
+    def test_shared_issue_templates_match_github_forms(self) -> None:
         github = ROOT / ".github"
-        gitlab = ROOT / ".gitlab"
-        merge_template = gitlab / "merge_request_templates/Default.md"
-        self.assertEqual(
-            (github / "PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8"),
-            merge_template.read_text(encoding="utf-8"),
-        )
+        merge_template = ".github/PULL_REQUEST_TEMPLATE.md"
         readmes = [
             (ROOT / name).read_text(encoding="utf-8") for name in ("README.md", "README_EN.md")
         ]
@@ -609,7 +604,7 @@ class TemplateCatalogTests(unittest.TestCase):
             form = yaml.safe_load(
                 (github / f"ISSUE_TEMPLATE/{issue_kind.lower()}.yml").read_text(encoding="utf-8")
             )
-            template = gitlab / f"issue_templates/{issue_kind}.md"
+            template = ROOT / f"docs/issue-templates/{issue_kind}.md"
             markdown = template.read_text(encoding="utf-8")
             fields = [field["attributes"] for field in form["body"] if field["type"] != "markdown"]
             self.assertEqual(
@@ -620,25 +615,10 @@ class TemplateCatalogTests(unittest.TestCase):
                 self.assertIn(f"- [ ] {option['label']}", markdown)
             for readme in readmes:
                 self.assertIn(f"({template.relative_to(ROOT).as_posix()})", readme)
-                self.assertIn(f"({merge_template.relative_to(ROOT).as_posix()})", readme)
-
-        pipeline = yaml.safe_load((ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8"))
-        pages = pipeline["deploy-pages"]
-        self.assertEqual([{"if": "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH"}], pages["rules"])
-        destination = pages["pages"]["publish"]
-        self.assertEqual("builds/site/release", destination)
-        script = "\n".join(pages["script"])
-        self.assertIn(destination, script)
-        self.assertIn("CI_PAGES_URL", script)
-        self.assertIn("--source docs", script)
-        release = pipeline["release-catalog"]
-        self.assertEqual(
-            [{"if": '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_TAG =~ /^v/'}],
-            release["rules"],
-        )
-        self.assertIn(
-            "python3 -m tools.scripts.release_workflow publish --host gitlab", release["script"]
-        )
+        for readme in readmes:
+            self.assertIn(f"({merge_template})", readme)
+        for name in ("hosting.md", "hosting_EN.md"):
+            self.assertIn(f"`{merge_template}`", (ROOT / "docs" / name).read_text(encoding="utf-8"))
 
     def test_gitverse_release_is_tag_only(self) -> None:
         verse = yaml.load(
@@ -655,7 +635,8 @@ class TemplateCatalogTests(unittest.TestCase):
         self.assertEqual(expected, [step["run"] for step in steps if step.get("run") in expected])
         publish = next(step for step in steps if step.get("run") == expected[-1])
         self.assertEqual("${{ secrets.REPO_RELEASE_TOKEN }}", publish["env"]["GITVERSE_API_TOKEN"])
-        self.assertFalse((ROOT / "gitflic-ci.yaml").exists())
+        for path in (".gitlab", ".gitlab-ci.yml", "gitflic-ci.yaml"):
+            self.assertFalse((ROOT / path).exists(), path)
 
     def test_github_catalog_integration_is_root_only(self) -> None:
         github = ROOT / ".github"
@@ -681,6 +662,9 @@ class TemplateCatalogTests(unittest.TestCase):
             workflow["jobs"]["build"]["if"],
         )
         self.assertNotIn("concurrency", workflow)
+        self.assertEqual(
+            {"contents": "read", "pages": "read"}, workflow["jobs"]["build"]["permissions"]
+        )
         self.assertEqual("build", workflow["jobs"]["deploy"]["needs"])
         self.assertEqual("true", workflow["jobs"]["deploy"]["concurrency"]["cancel-in-progress"])
         for job in workflow["jobs"].values():
@@ -689,7 +673,7 @@ class TemplateCatalogTests(unittest.TestCase):
         self.assertNotIn("Run repository tests", pages)
         for action in (
             "actions/checkout@v6",
-            "actions/configure-pages@v5",
+            "actions/configure-pages@v6",
             "actions/jekyll-build-pages@v1",
             "actions/upload-pages-artifact@v4",
             "actions/deploy-pages@v4",

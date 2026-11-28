@@ -32,7 +32,7 @@ AiSkills clones this repository specifically for content that mirrors
 this catalog.
 
 `builds/site/debug` is the documentation website built by Jekyll from
-`docs/`. GitHub Pages, GitLab Pages, and GitVerse Pages use the same sources.
+`docs/`. GitHub Pages and GitVerse Pages use the same sources.
 
 Both are built by the same `build` command for local convenience, but
 they are independent artifacts with different consumers and different
@@ -43,6 +43,6 @@ publishing channels (Release vs. Pages).
 The `repo-template` root satisfies every mandatory `base-tmpl` path: `src`, `make`, `tests`, `tools`, shared root documents, the Makefile, scripts, and three required Compose files. Its fourth `compose.yaml` is a root-only local workspace, while generated repositories add a Compose runtime only through the Worker and Web profiles. Unlike a generated base repository, it contains `src/*-tmpl`, catalog unittests, generators in `tools/generators/`, and root-only `.github`. Catalog tests verify these differences; `builds/catalog/debug` and `builds/site/debug` are ignored local artifacts. The expanded Docker toolchain, `.yamllint`, and GitHub Pages/Release/Issue/PR with Jekyll documentation are also root-only and never enter generated repositories.
 ## Catalog hosting integration
 
-`.github`, `.gitlab`, and `.gitlab-ci.yml` belong to the catalog root. Issue and merge request templates are bilingual. See the [platform setup guide](../hosting_EN/) for site publishing and verification.
+`.github` and `.gitverse` belong to the catalog root. Issue and merge request templates are bilingual. See the [platform setup guide](../hosting_EN/) for site publishing and verification.
 
-Pushing an annotated SemVer `vX.Y.Z` tag runs the checks and publishes the archive on GitHub, GitLab, and GitVerse. [Catalog releases](../releases_EN/)
+Pushing an annotated SemVer `vX.Y.Z` tag runs the checks and publishes the archive on GitHub and GitVerse. [Catalog releases](../releases_EN/)

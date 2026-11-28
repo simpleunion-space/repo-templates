@@ -298,6 +298,6 @@ Runtime Compose собирается из service fragments всех выбра�
 
 Compose-файлы шаблонов используют `PROJECT_SLUG` как имя проекта по умолчанию. Репозитории с одинаковым slug можно изолировать через `COMPOSE_PROJECT_NAME` или параметр `docker compose -p`.
 
-`base-tmpl` задаёт общие цели Make. Профильные `verify.py`, `build.py` и `tests.py` обрабатывают созданные компоненты. `build` применяется при наличии профильного Compose-файла или файла, заданного через `BUILD_COMPOSE_FILE`. Для `verify`, `build` и `tests` общий раннер запускает сервисы и пишет отчёт. `up/down` вызывают Compose напрямую. `.github`, `.gitlab`, `.gitlab-ci.yml`, Jekyll-документация и расширенная инфраструктура Compose относятся к каталогу шаблонов. [Назначения Python-инструментов](../tools/)
+`base-tmpl` задаёт общие цели Make. Профильные `verify.py`, `build.py` и `tests.py` обрабатывают созданные компоненты. `build` применяется при наличии профильного Compose-файла или файла, заданного через `BUILD_COMPOSE_FILE`. Для `verify`, `build` и `tests` общий раннер запускает сервисы и пишет отчёт. `up/down` вызывают Compose напрямую. `.github`, `.gitverse`, Jekyll-документация и расширенная инфраструктура Compose относятся к каталогу шаблонов. [Назначения Python-инструментов](../tools/)
 
 Русская документация обязательна, английская необязательна. Unity-контейнеры используют совместимый образ Editor и Unity Personal. Путь к ULF можно указать через `UNITY_LICENSE_FILE`. Нативные сборки Unity выполняет установленный Editor. Для iOS нужны macOS и Xcode.

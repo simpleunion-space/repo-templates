@@ -68,15 +68,15 @@
 
 ## Площадки
 
-Документация из `docs/` публикуется средствами GitHub Pages, GitLab Pages и GitVerse Pages. [Настройка площадок](docs/hosting.md)
+Документация из `docs/` публикуется средствами GitHub Pages и GitVerse Pages. [Настройка площадок](docs/hosting.md)
 
-На GitVerse и GitFlic откройте нужный Markdown-шаблон и скопируйте его в описание. GitLab предлагает те же шаблоны при создании задачи или запроса на слияние.
+На GitVerse и GitFlic откройте нужный Markdown-шаблон и скопируйте его в описание.
 
-[Фича](.gitlab/issue_templates/Feature.md) · [Баг](.gitlab/issue_templates/Bug.md) · [Запрос на слияние](.gitlab/merge_request_templates/Default.md)
+[Фича](docs/issue-templates/Feature.md) · [Баг](docs/issue-templates/Bug.md) · [Запрос на слияние](.github/PULL_REQUEST_TEMPLATE.md)
 
 На GitHub выберите **Feature request** или **Bug report** при создании Issue. Для Pull Request подставляется двуязычный чеклист. [Формы GitHub](docs/github.md)
 
-Отправка одного аннотированного SemVer-тега `vX.Y.Z` на GitHub, GitLab и GitVerse запускает сборку и публикацию релиза на каждой из этих площадок. [Инструкция выпуска](docs/releases.md)
+Отправка одного аннотированного SemVer-тега `vX.Y.Z` на GitHub и GitVerse запускает сборку и публикацию релиза на обеих площадках. [Инструкция выпуска](docs/releases.md)
 
 Профиль `roadmap` содержит проверки структуры и локальных ссылок; см. `src/roadmap-tmpl/AGENTS.md`.
 

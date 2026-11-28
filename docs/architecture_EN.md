@@ -298,6 +298,6 @@ Runtime Compose is assembled from all selected profile service fragments. .NET A
 
 Template Compose files use `PROJECT_SLUG` as the default project name. Repositories with the same slug can be isolated with `COMPOSE_PROJECT_NAME` or the `docker compose -p` option.
 
-`base-tmpl` supplies the shared Make targets. Profile `verify.py`, `build.py`, and `tests.py` process generated components. The `build` target applies when a profile Compose file or a file selected through `BUILD_COMPOSE_FILE` exists. The shared runner starts services and writes reports for `verify`, `build`, and `tests`. The `up/down` targets call Compose directly. Root `.github`, `.gitlab`, `.gitlab-ci.yml`, Jekyll documentation, and expanded Compose tooling belong to the catalog. [Python tools](../tools_EN/)
+`base-tmpl` supplies the shared Make targets. Profile `verify.py`, `build.py`, and `tests.py` process generated components. The `build` target applies when a profile Compose file or a file selected through `BUILD_COMPOSE_FILE` exists. The shared runner starts services and writes reports for `verify`, `build`, and `tests`. The `up/down` targets call Compose directly. Root `.github`, `.gitverse`, Jekyll documentation, and expanded Compose tooling belong to the catalog. [Python tools](../tools_EN/)
 
 Russian documentation is required. English documentation is optional. Unity containers use a compatible Editor image and Unity Personal. Set `UNITY_LICENSE_FILE` for an explicit ULF path. Native Unity builds use an installed Editor. iOS requires macOS and Xcode.

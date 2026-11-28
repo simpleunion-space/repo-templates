@@ -12,20 +12,26 @@ from pathlib import Path
 
 from tools.build_catalog import sha256_file
 from tools.generators.manifest import version
-from tools.generators.release import git, tag_commit
+from tools.generators.release import git
 from tools.scripts.release_publish import RELEASE_HOSTS, publish
 
 ASSET_DIRECTORY = Path("release-assets")
 CHECKSUMS = "SHA256SUMS"
+CI_TAG_NAMESPACE = "refs/release-ci/tags"
+
+
+def release_version(tag):
+    if not tag.startswith("v"):
+        raise ValueError("The release tag must start with v")
+    return version(tag[1:])
 
 
 def source(root, tag, expected_commit=None):
-    if not tag.startswith("v"):
-        raise ValueError("The release tag must start with v")
-    release = version(tag[1:])
-    commit = tag_commit(root, release)
-    if git(root, "cat-file", "-t", f"refs/tags/{tag}").strip() != b"tag":
-        raise ValueError("The release tag must be annotated")
+    release = release_version(tag)
+    ref = f"{CI_TAG_NAMESPACE}/{tag}"
+    if git(root, "cat-file", "-t", ref).strip() != b"tag":
+        raise ValueError("The release tag on origin must be annotated")
+    commit = git(root, "rev-parse", "--verify", f"{ref}^{{commit}}").decode().strip()
     tagged_version = git(root, "show", f"{commit}:VERSION").decode().strip()
     if release != version(tagged_version):
         raise ValueError(f"Release tag must equal v{tagged_version} from the tagged commit")
@@ -50,23 +56,28 @@ def remote_git(root, *args):
     ).stdout
 
 
-def fetch_tag_if_missing(root, tag):
-    if not tag.startswith("v"):
-        raise ValueError("The release tag must start with v")
-    release = version(tag[1:])
-    try:
-        tag_commit(root, release)
-    except ValueError:
-        ref = f"refs/tags/{tag}"
-        remote_git(root, "fetch", "--no-tags", "origin", f"{ref}:{ref}")
+def fetch_release_tag(root, tag):
+    """Capture the origin tag object independently of the checkout's local tag."""
+    release_version(tag)
+    remote_git(
+        root,
+        "fetch",
+        "--no-tags",
+        "--no-write-fetch-head",
+        "origin",
+        f"refs/tags/{tag}:{CI_TAG_NAMESPACE}/{tag}",
+    )
 
 
 def verify_remote_tag(root, tag, commit):
+    verified_tag = git(root, "rev-parse", "--verify", f"{CI_TAG_NAMESPACE}/{tag}").decode().strip()
     ref = f"refs/tags/{tag}"
     output = remote_git(root, "ls-remote", "--exit-code", "origin", ref, f"{ref}^{{}}")
     refs = {name: sha for sha, name in (line.split("\t") for line in output.splitlines())}
     if refs.get(f"{ref}^{{}}") != commit:
         raise ValueError("The remote tag no longer points to the verified commit")
+    if refs.get(ref) != verified_tag:
+        raise ValueError("The remote tag object no longer matches the verified tag")
 
 
 def artifact_name(tag):
@@ -170,8 +181,8 @@ def main():
         expected_commit = os.environ["RELEASE_COMMIT"]
         if not expected_commit:
             raise ValueError("The CI commit identifier is empty")
-        if args.stage == "checks":
-            fetch_tag_if_missing(root, tag)
+        if args.stage in {"source", "checks"}:
+            fetch_release_tag(root, tag)
         commit = source(root, tag, expected_commit)
         print(f"Verified release {tag} at {commit}", flush=True)
         if args.stage == "checks":

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Build deterministic local snapshot artifacts for the template catalog."""
 
 from __future__ import annotations

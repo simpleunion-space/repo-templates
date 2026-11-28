@@ -11,7 +11,7 @@ After changing a generator, manifest, base, or profile overlay, run `docker comp
 `verify.py` runs base and profile checks. Generated repositories verify `contract.pathRequirements` from `templates.json`. `build.py` creates profile artifacts and `tests.py` runs tests and linters. IaC, Ansible, and Salt tests go directly under `tests/`.
 
 The root checks the catalog layout: `src/*-tmpl`, catalog unittests, generators, and root-only `.github`. `build.py` writes the local archive and Jekyll site to `builds/{catalog,site}/debug` or `builds/{catalog,site}/release`. The expanded Docker toolchain, `.yamllint`, GitHub configuration, and Jekyll documentation belong to the catalog.
-Platform configuration belongs to the catalog and stays outside `src/*-tmpl`. The owner creates an annotated `vX.Y.Z` tag and pushes it to GitHub, GitLab, and GitVerse to start the release.
+Platform configuration belongs to the catalog and stays outside `src/*-tmpl`. The owner creates an annotated `vX.Y.Z` tag and pushes it to GitHub and GitVerse to start the release.
 
 Preserve existing working-tree changes first. Explicit confirmation is required for data deletion, Git history rewrites, publishing, deploy/apply, migrations, and operations against external infrastructure.
 

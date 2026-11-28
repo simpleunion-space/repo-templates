@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Enforce separate line and branch coverage for repo-template Python tooling."""
 
 from __future__ import annotations

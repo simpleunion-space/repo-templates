@@ -15,54 +15,16 @@ from tools.scripts import release_workflow as workflow
 
 TAG = "v1.0.0-rc.1+build.2"
 COMMIT = "a" * 40
-GITLAB_API = "https://gitlab.com/api/v4"
 
 
 class ReleaseWorkflowTests(unittest.TestCase):
     def setUp(self):
         Path(".tmp").mkdir(exist_ok=True)
-        self.root = Path(
+        self.directory = Path(
             self.enterContext(tempfile.TemporaryDirectory(prefix="release-test-", dir=".tmp"))
         ).resolve()
-        self.git("init", "--quiet")
-        self.git("config", "user.name", "Release Fixture")
-        self.git("config", "user.email", "release-fixture@example.invalid")
-        self.git("config", "core.autocrlf", "false")
-        self.git("config", "commit.gpgsign", "false")
-        self.git("config", "tag.gpgsign", "false")
-        (self.root / "VERSION").write_bytes(b"1.0.0\n")
-        self.git("add", "VERSION")
-        self.git("commit", "--quiet", "-m", "Initial")
-        self.git("tag", "-a", "v1.0.0", "-m", "Initial")
-
-    def git(self, *args):
-        return workflow.git(self.root, *args).decode().strip()
-
-    def test_source_uses_version_in_tagged_commit(self):
-        commit = self.git("rev-parse", "HEAD")
-        event = self.git("rev-parse", "refs/tags/v1.0.0")
-        (self.root / "VERSION").write_text("2.0.0\n", encoding="ascii")
-        self.assertEqual(commit, workflow.source(self.root, "v1.0.0", event))
-        self.git("tag", "-a", "v2.0.0", "-m", "Wrong version")
-        with self.assertRaisesRegex(ValueError, "must equal v1.0.0"):
-            workflow.source(self.root, "v2.0.0")
-        for tag in ("1.0.0", "v01.0.0", "v1.0.0-01", "v1.0.0+"):
-            with self.subTest(tag=tag), self.assertRaises(ValueError):
-                workflow.source(self.root, tag)
-        self.git("tag", "v3.0.0")
-        with self.assertRaisesRegex(ValueError, "must be annotated"):
-            workflow.source(self.root, "v3.0.0")
-
-    def test_checkout_and_event_must_match_tag(self):
-        self.git("commit", "--allow-empty", "--quiet", "-m", "Different checkout")
-        other_commit = self.git("rev-parse", "HEAD")
-        with self.assertRaisesRegex(ValueError, "checkout does not match"):
-            workflow.source(self.root, "v1.0.0")
-        self.git("checkout", "--quiet", "--detach", "v1.0.0")
-        with self.assertRaisesRegex(ValueError, "event does not match"):
-            workflow.source(self.root, "v1.0.0", other_commit)
-
-    def test_remote_tag_is_resolved_and_moved_tag_is_rejected(self):
+        self.root = self.directory / "origin"
+        self.root.mkdir()
         self.enterContext(
             patch.dict(
                 os.environ,
@@ -74,7 +36,65 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 clear=True,
             )
         )
+        self.git("init", "--quiet")
+        self.git("config", "user.name", "Release Fixture")
+        self.git("config", "user.email", "release-fixture@example.invalid")
+        self.git("config", "core.autocrlf", "false")
+        self.git("config", "commit.gpgsign", "false")
+        self.git("config", "tag.gpgsign", "false")
+        (self.root / "VERSION").write_bytes(b"1.0.0\n")
+        self.git("add", "VERSION")
+        self.git("commit", "--quiet", "-m", "Initial")
+        self.git("tag", "-a", "v1.0.0", "-m", "Initial")
         self.git("remote", "add", "origin", ".")
+        workflow.fetch_release_tag(self.root, "v1.0.0")
+
+    def git(self, *args):
+        return workflow.git(self.root, *args).decode().strip()
+
+    def test_source_uses_version_in_tagged_commit(self):
+        commit = self.git("rev-parse", "HEAD")
+        event = self.git("rev-parse", "refs/tags/v1.0.0")
+        (self.root / "VERSION").write_text("2.0.0\n", encoding="ascii")
+        self.assertEqual(commit, workflow.source(self.root, "v1.0.0", event))
+        self.git("tag", "-a", "v2.0.0", "-m", "Wrong version")
+        workflow.fetch_release_tag(self.root, "v2.0.0")
+        with self.assertRaisesRegex(ValueError, "must equal v1.0.0"):
+            workflow.source(self.root, "v2.0.0")
+        for tag in ("1.0.0", "v01.0.0", "v1.0.0-01", "v1.0.0+"):
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                workflow.source(self.root, tag)
+
+    def test_lightweight_tag_on_origin_is_rejected(self):
+        self.git("tag", "-f", "v1.0.0")
+        workflow.fetch_release_tag(self.root, "v1.0.0")
+        with self.assertRaisesRegex(ValueError, "must be annotated"):
+            workflow.source(self.root, "v1.0.0")
+
+    def test_origin_annotated_tag_is_used_when_the_checkout_has_a_lightweight_tag(self):
+        checkout = self.directory / "checkout"
+        workflow.git(self.directory, "clone", "--quiet", "--no-tags", "origin", "checkout")
+        workflow.git(checkout, "remote", "set-url", "origin", "../origin")
+        workflow.git(checkout, "tag", "v1.0.0")
+        tagged_commit = self.git("rev-parse", "HEAD")
+
+        workflow.fetch_release_tag(checkout, "v1.0.0")
+        self.assertEqual(tagged_commit, workflow.source(checkout, "v1.0.0", tagged_commit))
+        self.assertEqual(
+            b"commit", workflow.git(checkout, "cat-file", "-t", "refs/tags/v1.0.0").strip()
+        )
+        workflow.verify_remote_tag(checkout, "v1.0.0", tagged_commit)
+
+    def test_checkout_and_event_must_match_tag(self):
+        self.git("commit", "--allow-empty", "--quiet", "-m", "Different checkout")
+        other_commit = self.git("rev-parse", "HEAD")
+        with self.assertRaisesRegex(ValueError, "checkout does not match"):
+            workflow.source(self.root, "v1.0.0")
+        self.git("checkout", "--quiet", "--detach", "v1.0.0")
+        with self.assertRaisesRegex(ValueError, "event does not match"):
+            workflow.source(self.root, "v1.0.0", other_commit)
+
+    def test_remote_tag_is_resolved_and_moved_tag_is_rejected(self):
         commit = workflow.source(self.root, "v1.0.0")
         workflow.verify_remote_tag(self.root, "v1.0.0", commit)
         self.git("commit", "--allow-empty", "--quiet", "-m", "Other commit")
@@ -82,11 +102,18 @@ class ReleaseWorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "remote tag no longer"):
             workflow.verify_remote_tag(self.root, "v1.0.0", commit)
 
+    def test_replacing_tag_annotation_at_the_same_commit_is_rejected(self):
+        commit = workflow.source(self.root, "v1.0.0")
+        self.git("tag", "-f", "-a", "v1.0.0", "-m", "Different annotation")
+        with self.assertRaisesRegex(ValueError, "remote tag object no longer matches"):
+            workflow.verify_remote_tag(self.root, "v1.0.0", commit)
+
     def test_archive_for_prerelease_and_metadata_is_reproducible(self):
         (self.root / "VERSION").write_bytes(f"{TAG[1:]}\n".encode("ascii"))
         self.git("add", "VERSION")
         self.git("commit", "--quiet", "-m", "Prerelease")
         self.git("tag", "-a", TAG, "-m", TAG)
+        workflow.fetch_release_tag(self.root, TAG)
         commit = workflow.source(self.root, TAG)
         workflow.archive(self.root, TAG, commit)
         files = workflow.release_files(self.root, TAG)
@@ -128,9 +155,6 @@ class PublicationTests(unittest.TestCase):
                     "GH_TOKEN": "fixture",
                     "GITVERSE_REPOSITORY": "org/repo",
                     "GITVERSE_API_TOKEN": "fixture",
-                    "CI_PROJECT_ID": "123",
-                    "CI_API_V4_URL": GITLAB_API,
-                    "CI_JOB_TOKEN": "fixture",
                 },
             )
         )
@@ -183,56 +207,24 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(1, sum(call.args[0] == "PATCH" for call in self.api.json.call_args_list))
         self.assertEqual("/public/api/attachments/1", self.api.request.call_args_list[0].args[1])
 
-    def test_gitlab_uploads_only_the_missing_package_before_creating_release(self):
-        self.api.base = GITLAB_API
-        package = "/projects/123/packages/generic/repo-templates/1.0.0-rc.1_build.2"
-        paths = [f"{package}/{file.name}" for file in self.files]
-        release = {
-            "commit": {"id": COMMIT},
-            "assets": {
-                "links": [
-                    {"name": file.name, "url": f"{GITLAB_API}{path}", "link_type": "package"}
-                    for file, path in zip(self.files, paths, strict=True)
-                ]
-            },
-        }
-        self.api.json.side_effect = [None, None, release]
-        self.api.request.side_effect = [
-            self.archive.read_bytes(),
-            None,
-            b"",
-            self.sums.read_bytes(),
-            self.archive.read_bytes(),
-            self.sums.read_bytes(),
-        ]
-        for _ in range(2):
-            publisher.publish("gitlab", TAG, COMMIT, self.files, self.verify)
-        puts = [call for call in self.api.request.call_args_list if call.args[0] == "PUT"]
-        self.assertEqual([("PUT", paths[1])], [call.args for call in puts])
-        posts = [call for call in self.api.json.call_args_list if call.args[0] == "POST"]
-        self.assertEqual(1, len(posts))
-        self.assertEqual(release["assets"], posts[0].args[2]["assets"])
-
-    def test_gitflic_is_rejected_before_contacting_a_release_host(self):
-        with (
-            patch.object(
-                workflow.sys, "argv", ["release_workflow", "publish", "--host", "gitflic"]
-            ),
-            patch.object(workflow, "source") as source,
-            redirect_stderr(io.StringIO()) as stderr,
-            self.assertRaises(SystemExit) as failure,
-        ):
-            workflow.main()
-        self.assertEqual(2, failure.exception.code)
-        self.assertIn("invalid choice: 'gitflic'", stderr.getvalue())
-        source.assert_not_called()
-
-        with self.assertRaisesRegex(ValueError, "Unsupported release host"):
-            publisher.publish("gitflic", TAG, COMMIT, self.files, self.verify)
+    def test_removed_hosts_are_rejected_before_contacting_a_release_host(self):
+        for host in ("gitlab", "gitflic"):
+            with (
+                patch.object(workflow.sys, "argv", ["release_workflow", "publish", "--host", host]),
+                patch.object(workflow, "source") as source,
+                redirect_stderr(io.StringIO()) as stderr,
+                self.assertRaises(SystemExit) as failure,
+            ):
+                workflow.main()
+            self.assertEqual(2, failure.exception.code)
+            self.assertIn(f"invalid choice: '{host}'", stderr.getvalue())
+            source.assert_not_called()
+            with self.assertRaisesRegex(ValueError, "Unsupported release host"):
+                publisher.publish(host, TAG, COMMIT, self.files, self.verify)
         self.verify.assert_not_called()
-        self.api.json.assert_not_called()
+        publisher.Api.assert_not_called()
 
-    def test_conflicting_assets_or_commit_fail_before_upload(self):
+    def test_conflicting_assets_fail_before_upload(self):
         self.api.json.return_value = [
             {
                 "id": 1,
@@ -241,19 +233,19 @@ class PublicationTests(unittest.TestCase):
                 "assets": [{"name": self.archive.name, "digest": f"sha256:{'0' * 64}"}],
             }
         ]
-        with self.assertRaisesRegex(ValueError, "Conflicting release asset"):
+        with (
+            patch.object(publisher.subprocess, "run") as command,
+            self.assertRaisesRegex(ValueError, "Conflicting release asset"),
+        ):
             publisher.publish("github", TAG, COMMIT, self.files, self.verify)
-        self.api.json.return_value = {"commit": {"id": "b" * 40}}
-        with self.assertRaisesRegex(ValueError, "another commit"):
-            publisher.publish("gitlab", TAG, COMMIT, self.files, self.verify)
+        command.assert_not_called()
         self.api.request.assert_not_called()
-        self.api.upload.assert_not_called()
 
     def test_remote_tag_failure_prevents_all_api_operations(self):
         self.verify.side_effect = ValueError("remote tag moved")
         with self.assertRaisesRegex(ValueError, "remote tag moved"):
-            publisher.publish("gitlab", TAG, COMMIT, self.files, self.verify)
-        self.api.json.assert_not_called()
+            publisher.publish("gitverse", TAG, COMMIT, self.files, self.verify)
+        publisher.Api.assert_not_called()
 
 
 if __name__ == "__main__":

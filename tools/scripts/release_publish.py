@@ -1,4 +1,4 @@
-"""Publish verified catalog assets on GitHub, GitLab, and GitVerse."""
+"""Publish verified catalog assets on GitHub and GitVerse."""
 
 import hashlib
 import json
@@ -10,7 +10,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
 
-RELEASE_HOSTS = ("github", "gitlab", "gitverse")
+RELEASE_HOSTS = ("github", "gitverse")
 
 
 class DownloadRedirects(HTTPRedirectHandler):
@@ -25,18 +25,17 @@ class DownloadRedirects(HTTPRedirectHandler):
 
 
 class Api:
-    def __init__(self, base, header, credential, *, accept="application/json"):
+    def __init__(self, base, credential, *, accept):
         if not credential.strip():
             raise ValueError("The release credential is empty")
         self.base = base
-        self.header = header
         self.credential = credential
         self.accept = accept
         self.opener = build_opener(DownloadRedirects())
 
-    def request(self, method, path, *, data=None, content_type=None, accept=None, missing=False):
+    def request(self, method, path, *, data=None, content_type=None, accept=None):
         request = Request(f"{self.base}{path}", data=data, method=method)
-        request.add_unredirected_header(self.header, self.credential)
+        request.add_unredirected_header("Authorization", self.credential)
         request.add_header("Accept", accept or self.accept)
         if content_type:
             request.add_header("Content-Type", content_type)
@@ -44,18 +43,15 @@ class Api:
             with self.opener.open(request, timeout=120) as response:
                 return response.read()
         except HTTPError as error:
-            if error.code == 404 and missing:
-                return None
             raise ValueError(f"{method} {self.base}{path} failed (HTTP {error.code})") from None
 
-    def json(self, method, path, payload=None, *, missing=False):
+    def json(self, method, path, payload=None):
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
         result = self.request(
             method,
             path,
             data=data,
             content_type="application/json" if data is not None else None,
-            missing=missing,
         )
         return json.loads(result) if result else None
 
@@ -161,7 +157,7 @@ def publish_draft_host(host, tag, commit, files, verify_tag):
         if github
         else "application/vnd.gitverse.object+json;version=1"
     )
-    api = Api(base, "Authorization", f"Bearer {token}", accept=accept)
+    api = Api(base, f"Bearer {token}", accept=accept)
     releases = f"{repo_path(repository)}/releases"
     release = selected_release(listed_releases(api, releases), "tag_name", tag)
     if release is None:
@@ -224,68 +220,9 @@ def publish_draft_host(host, tag, commit, files, verify_tag):
         api.json("PATCH", path, {"draft": False})
 
 
-def publish_gitlab(tag, commit, files, verify_tag):
-    base = os.environ["CI_API_V4_URL"].rstrip("/")
-    if base != "https://gitlab.com/api/v4":
-        raise ValueError("The release job is configured for GitLab.com")
-    api = Api(base, "JOB-TOKEN", os.environ["CI_JOB_TOKEN"])
-    project = f"/projects/{component(os.environ['CI_PROJECT_ID'])}"
-    releases = f"{project}/releases"
-    release_path = f"{releases}/{component(tag)}"
-    package_version = component(tag[1:].replace("+", "_"))
-    package = f"{project}/packages/generic/repo-templates/{package_version}"
-    release = api.json("GET", release_path, missing=True)
-    paths = {file: f"{package}/{component(file.name)}" for file in files}
-    if release:
-        if release["commit"]["id"] != commit:
-            raise ValueError(f"Release {tag} points to another commit")
-        links = release["assets"]["links"]
-        missing = matching_files(files, links, lambda link: gitlab_link_digest(api, paths, link))
-        require_complete(missing)
-        return
-
-    for file, path in paths.items():
-        stored = api.request("GET", path, missing=True)
-        if stored is None:
-            verify_tag()
-            api.request(
-                "PUT", path, data=file.read_bytes(), content_type="application/octet-stream"
-            )
-            stored = api.request("GET", path)
-        if hashlib.sha256(stored).hexdigest() != files[file]:
-            raise ValueError(f"Conflicting GitLab package file: {file.name}")
-
-    verify_tag()
-    api.json(
-        "POST",
-        releases,
-        {
-            "tag_name": tag,
-            "name": tag,
-            "description": f"Catalog release {tag} ({commit}).",
-            "assets": {
-                "links": [
-                    {"name": file.name, "url": f"{base}{path}", "link_type": "package"}
-                    for file, path in paths.items()
-                ],
-            },
-        },
-    )
-
-
-def gitlab_link_digest(api, paths, link):
-    path = next(path for file, path in paths.items() if file.name == link["name"])
-    if link["url"] != f"{api.base}{path}":
-        raise ValueError(f"Conflicting GitLab release link: {link['name']}")
-    return hashlib.sha256(api.request("GET", path)).hexdigest()
-
-
 def publish(host, tag, commit, files, verify_tag):
     if host not in RELEASE_HOSTS:
         raise ValueError(f"Unsupported release host: {host}")
     verify_tag()
-    if host == "gitlab":
-        publish_gitlab(tag, commit, files, verify_tag)
-    else:
-        publish_draft_host(host, tag, commit, files, verify_tag)
+    publish_draft_host(host, tag, commit, files, verify_tag)
     print(f"Verified published release {tag} on {host}")

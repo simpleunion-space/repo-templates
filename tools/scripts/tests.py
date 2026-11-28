@@ -52,7 +52,7 @@ def main():
             if path.suffix in {".yaml", ".yml"}
             and not ("fragments" in path.parts and path.name.startswith("compose-"))
         )
-        python("-m", "yamllint", "-c", ".yamllint", ".gitlab-ci.yml", *files, env=env)
+        python("-m", "yamllint", "-c", ".yamllint", *files, env=env)
         python("-m", "ruff", "check", "tests", "tools", env=env)
         python("-m", "ruff", "format", "--check", "tests", "tools", env=env)
 

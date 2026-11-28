@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Validate a truthful first-time template adoption record."""
 
 from __future__ import annotations
