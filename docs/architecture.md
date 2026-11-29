@@ -43,9 +43,10 @@ Make принимает `PROFILE` и список `WITH_PROFILES` через з�
 ```text
 repo-template/
 ├── VERSION, pyproject.toml  # версия и зависимости инструментов каталога
+├── CHANGELOG.md, CHANGELOG_EN.md  # история изменений каталога
 ├── README*, AGENTS*, CODESTYLE*, repo-template.code-workspace  # команды, правила и рабочая область
 ├── .gitignore, .dockerignore, .editorconfig, .gitattributes, .yamllint  # настройки Git, Docker, редактора и YAML
-├── .github/{workflows/,ISSUE_TEMPLATE/,PULL_REQUEST_TEMPLATE.md}  # публикация Pages и релизов, формы Issue и PR
+├── .github/{workflows/,ISSUE_TEMPLATE/,PULL_REQUEST_TEMPLATE.md}  # публикация релизов, формы Issue и PR
 ├── docs/  # архитектура, инструкции и конфигурация Jekyll
 ├── make/{Makefile,common.mk}  # цели каталога и общая обвязка
 ├── src/<profile>-tmpl/  # исходники описанных ниже профилей

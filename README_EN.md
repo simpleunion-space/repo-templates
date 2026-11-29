@@ -33,6 +33,8 @@ From the catalog root on Windows, Linux, or macOS, run `make -f make/Makefile ge
 
 `VERSION` stores the catalog release. The generator records applied profile versions, the recipe, and the effective path requirements in root `templates.json`. Select a local Git release tag with `CATALOG_VERSION`.
 
+[Catalog changelog](CHANGELOG_EN.md) · [История изменений на русском](CHANGELOG.md)
+
 See the [updater guide](docs/template-update.md).
 
 Combine profiles in either the .NET or Python branch with `PROFILE` and comma-separated `WITH_PROFILES`, for example `PROFILE=net-apiapp WITH_PROFILES=net-webapp,net-workerapp,net-library`. The shared foundation is applied once. Generate Ansible and Salt separately.

@@ -1,26 +1,65 @@
+{% assign language = page.lang | default: 'ru' %}
+{% assign alternate_language = 'en' %}
+{% if language == 'en' %}{% assign alternate_language = 'ru' %}{% endif %}
+{% assign navigation = site.data.navigation %}
+{% assign labels = navigation.labels[language] %}
+{% assign alternate_url = navigation.home[alternate_language] %}
+{% for group in navigation.groups %}
+  {% for item in group.pages %}
+    {% assign current = item[language] %}
+    {% assign alternate = item[alternate_language] %}
+    {% if current.url == page.url and alternate.url != page.url %}
+      {% assign alternate_url = alternate.url %}
+    {% endif %}
+  {% endfor %}
+{% endfor %}
+{% assign url_segments = page.url | split: '/' %}
+{% assign last_character = page.url | slice: -1, 1 %}
+{%- capture site_root -%}
+  {%- for segment in url_segments -%}
+    {%- if segment != '' -%}
+      {%- if last_character == '/' or forloop.last == false -%}../{%- endif -%}
+    {%- endif -%}
+  {%- endfor -%}
+{%- endcapture -%}
+{% assign site_root = site_root | default: './' %}
 <!doctype html>
-<html lang="{{ page.lang | default: 'ru' }}">
+<html lang="{{ language }}">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{{ page.title }} · {{ site.title }}</title>
+    <title>{{ page.title | escape }} · {{ labels.brand | escape }}</title>
+    <link rel="stylesheet" href="{{ site_root }}assets/docs.css">
   </head>
   <body>
-    <nav>
-      {% assign url_segments = page.url | split: '/' %}
-      {% assign last_character = page.url | slice: -1, 1 %}
-      {%- capture site_root -%}
-        {%- for segment in url_segments -%}
-          {%- if segment != '' -%}
-            {%- if last_character == '/' or forloop.last == false -%}../{%- endif -%}
-          {%- endif -%}
-        {%- endfor -%}
-      {%- endcapture -%}
-      <a href="{{ site_root | default: './' }}" lang="ru">Русский</a>
-      <a href="{{ site_root | default: './' }}index_EN/" lang="en">English</a>
-    </nav>
-    <main>
-      {{ content }}
-    </main>
+    <a class="skip-link" href="#content">{{ labels.skip | escape }}</a>
+    <header class="site-header">
+      <div class="site-header-inner">
+        <a class="site-brand" href="{{ site_root }}{{ navigation.home[language] | remove_first: '/' }}">
+          {{ labels.brand | escape }}
+        </a>
+        <nav class="languages" aria-label="{{ labels.languages | escape }}">
+          {% if language == 'ru' %}
+            <span lang="ru" aria-current="true">Русский</span>
+            <a href="{{ site_root }}{{ alternate_url | remove_first: '/' }}" lang="en" hreflang="en">English</a>
+          {% else %}
+            <a href="{{ site_root }}{{ alternate_url | remove_first: '/' }}" lang="ru" hreflang="ru">Русский</a>
+            <span lang="en" aria-current="true">English</span>
+          {% endif %}
+        </nav>
+      </div>
+    </header>
+    <div class="site-shell">
+      <details class="mobile-menu">
+        <summary>{{ labels.menu | escape }}</summary>
+        {% include site-menu.html %}
+      </details>
+      <aside class="desktop-menu">
+        {% include site-menu.html %}
+      </aside>
+      <main class="document" id="content" tabindex="-1">
+        {{ content }}
+      </main>
+    </div>
   </body>
 </html>

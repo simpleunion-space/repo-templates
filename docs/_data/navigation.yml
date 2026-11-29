@@ -1,0 +1,47 @@
+home:
+  ru: /
+  en: /index_EN/
+
+labels:
+  ru:
+    brand: Шаблоны репозиториев
+    menu: Разделы документации
+    languages: Язык страницы
+    skip: К основному содержанию
+  en:
+    brand: Repository Templates
+    menu: Documentation sections
+    languages: Page language
+    skip: Skip to content
+
+groups:
+  - title: {ru: Шаблоны, en: Templates}
+    pages:
+      - ru: {url: /overview/, label: Обзор}
+        en: {url: /overview-en/, label: Overview}
+      - ru: {url: /architecture/, label: Архитектура и профили}
+        en: {url: /architecture_EN/, label: Architecture and profiles}
+      - ru: {url: /experimental-generator/, label: Именованные компоненты}
+        en: {url: /experimental-generator_EN/, label: Named components}
+      - ru: {url: /template-adoption/, label: Применение шаблона}
+        en: {url: /template-adoption_EN/, label: Adopting a template}
+      - ru: {url: /template-update/, label: Обновление шаблонов}
+        en: {url: /template-update/, label: Updating templates (Russian), lang: ru}
+  - title: {ru: Разработка, en: Development}
+    pages:
+      - ru: {url: /development/, label: Команды и проверки}
+        en: {url: /development_EN/, label: Commands and checks}
+      - ru: {url: /tools/, label: Инструменты каталога}
+        en: {url: /tools_EN/, label: Catalog tools}
+      - ru: {url: /root-coverage/, label: Покрытие тестами}
+        en: {url: /root-coverage_EN/, label: Test coverage}
+  - title: {ru: Выпуски и площадки, en: Releases and hosting}
+    pages:
+      - ru: {url: /changelog/, label: История изменений}
+        en: {url: /changelog_EN/, label: Changelog}
+      - ru: {url: /releases/, label: Как опубликовать выпуск}
+        en: {url: /releases_EN/, label: Publishing a release}
+      - ru: {url: /hosting/, label: Настройка площадок}
+        en: {url: /hosting_EN/, label: Hosting setup}
+      - ru: {url: /github/, label: Настройка GitHub}
+        en: {url: /github_EN/, label: GitHub setup}

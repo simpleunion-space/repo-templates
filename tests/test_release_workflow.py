@@ -317,7 +317,10 @@ class PublicationTests(unittest.TestCase):
             name="SHA256SUMS.txt",
         )
         self.assertEqual(1, sum(call.args[0] == "PATCH" for call in self.api.json.call_args_list))
-        self.assertEqual("/public/api/attachments/1", self.api.request.call_args_list[0].args[1])
+        self.assertEqual(
+            call("GET", "/public/api/attachments/1", accept=None),
+            self.api.request.call_args_list[0],
+        )
 
     def test_gitverse_creates_only_for_a_verified_tag_without_a_release(self):
         missing = publisher.ApiError(
@@ -432,16 +435,61 @@ class PublicationTests(unittest.TestCase):
         publisher.Api.assert_not_called()
 
 
-class GitVerseAccessTests(unittest.TestCase):
+class ReleaseHttpTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(
             patch.dict(
                 os.environ,
-                {"GITVERSE_REPOSITORY": "org/repo", "GITVERSE_API_TOKEN": "fixture-token"},
+                {
+                    "GITHUB_REPOSITORY": "org/repo",
+                    "GH_TOKEN": "fixture-token",
+                    "GITVERSE_REPOSITORY": "org/repo",
+                    "GITVERSE_API_TOKEN": "fixture-token",
+                },
                 clear=True,
             )
         )
         self.opener = self.enterContext(patch.object(publisher, "build_opener")).return_value
+
+    def test_asset_download_uses_the_host_media_type_and_hashes_the_response(self):
+        payload = b"\x1f\x8b\x00\xff"
+        file = Path(workflow.artifact_name(TAG))
+        files = {file: hashlib.sha256(payload).hexdigest()}
+        gitverse_path = f"{RELEASES}/download/{TAG}/{file.name}"
+        release = {
+            "tag_name": TAG,
+            "id": 2,
+            "draft": False,
+            "assets": [
+                {"name": file.name, "id": 3, "url": f"https://api.gitverse.ru{gitverse_path}"}
+            ],
+        }
+        for host, metadata, url, accept in (
+            (
+                "github",
+                [release],
+                f"https://api.github.com{RELEASES}/assets/3",
+                "application/octet-stream",
+            ),
+            (
+                "gitverse",
+                release,
+                f"https://api.gitverse.ru{gitverse_path}",
+                "application/vnd.gitverse.object+json;version=1",
+            ),
+        ):
+            with self.subTest(host=host):
+                self.opener.open.reset_mock()
+                self.opener.open.side_effect = [
+                    io.BytesIO(json.dumps(metadata).encode()),
+                    io.BytesIO(payload),
+                ]
+                publisher.publish(host, TAG, COMMIT, files, Mock())
+                requests = [operation.args[0] for operation in self.opener.open.call_args_list]
+                self.assertEqual(["GET", "GET"], [request.get_method() for request in requests])
+                download = requests[-1]
+                self.assertEqual(url, download.full_url)
+                self.assertEqual(accept, download.get_header("Accept"))
 
     def test_gitverse_preflight_reads_repository_and_release_by_tag(self):
         release = {"tag_name": TAG, "id": 2}

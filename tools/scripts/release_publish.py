@@ -250,9 +250,8 @@ def publish_draft_host(host, tag, commit, files, verify_tag):
             if github
             else gitverse_asset_path(asset, path)
         )
-        return hashlib.sha256(
-            api.request("GET", download, accept="application/octet-stream")
-        ).hexdigest()
+        accept = "application/octet-stream" if github else None
+        return hashlib.sha256(api.request("GET", download, accept=accept)).hexdigest()
 
     # GitVerse requires an extension on every attachment name.
     names = {file: file.name if github or file.suffix else f"{file.name}.txt" for file in files}

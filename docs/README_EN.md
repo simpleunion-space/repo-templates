@@ -6,7 +6,7 @@ permalink: /overview-en/
 
 # Catalog Documentation
 
-- `development_EN.md` — validation commands and their side effects.
-- `architecture_EN.md` — template locations and profile inheritance order.
-- `index_EN.md` — English landing page for the documentation site.
-- `hosting_EN.md` — platform templates and publishing settings.
+- [Architecture and profiles](../architecture_EN/) explains inheritance, compatibility, and the generated project layout.
+- [Commands and checks](../development_EN/) describes local catalog checks and where they write their results.
+- [Hosting setup](../hosting_EN/) covers documentation publishing and contribution templates.
+- [Changelog](../changelog_EN/) helps you choose a version before [updating templates (Russian)](../template-update/).

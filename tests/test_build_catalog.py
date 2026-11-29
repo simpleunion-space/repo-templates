@@ -122,23 +122,31 @@ class CatalogBuildTests(unittest.TestCase):
 
     def test_jekyll_builds_the_bilingual_pages_site(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            for baseurl in ("", "/repo-template"):
+            for baseurl in ("", "/repo-templates"):
                 with self.subTest(baseurl=baseurl):
                     site = Path(temporary) / (baseurl.strip("/") or "root")
                     result = self.run_jekyll(site, baseurl)
                     self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-                    for page, lang in (
-                        ("index.html", "ru"),
-                        ("index_EN/index.html", "en"),
-                        ("architecture/index.html", "ru"),
-                        ("architecture_EN/index.html", "en"),
-                        ("hosting/index.html", "ru"),
-                        ("hosting_EN/index.html", "en"),
+                    for russian, english in (
+                        ("", "index_EN/"),
+                        ("architecture/", "architecture_EN/"),
+                        ("hosting/", "hosting_EN/"),
+                        ("changelog/", "changelog_EN/"),
                     ):
-                        html = (site / page).read_text(encoding="utf-8")
-                        self.assertIn(f'<html lang="{lang}">', html)
-                        self.assertIn('lang="ru">Русский</a>', html)
-                        self.assertIn('lang="en">English</a>', html)
+                        for page, language, alternate, alternate_lang in (
+                            (russian, "ru", english, "en"),
+                            (english, "en", russian, "ru"),
+                        ):
+                            html = (site / page / "index.html").read_text(encoding="utf-8")
+                            self.assertIn(f'<html lang="{language}">', html)
+                            self.assertIn(f'<span lang="{language}" aria-current="true">', html)
+                            links = re.findall(rf'<a href="([^"]+)" lang="{alternate_lang}" ', html)
+                            origin = f"https://pages.example.test{baseurl}/{page}"
+                            self.assertEqual(
+                                [f"{baseurl}/{alternate}"],
+                                [urlsplit(urljoin(origin, href)).path for href in links],
+                                page,
+                            )
 
                     for page in site.rglob("*.html"):
                         page_path = page.relative_to(site).as_posix()

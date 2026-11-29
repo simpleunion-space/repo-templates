@@ -13,7 +13,7 @@ keeps its documented `docs/_config.yml` name.
 
 ## Pages
 
-Select **GitHub Actions** as the GitHub Pages publishing source. The `Documentation Pages` workflow builds and deploys `docs/` from the repository’s default branch or by manual dispatch; pull requests have no automatic workflow.
+In **Settings → Pages → Build and deployment → Source**, select **Deploy from a branch**. Choose the `master` branch and the `/docs` folder, then click **Save**. GitHub Pages builds and publishes the site when `master` changes. [Configure branch publishing](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site#publishing-from-a-branch)
 
 ## Release
 

@@ -1,0 +1,28 @@
+# Changelog
+
+## 1.0.5
+
+- Added Russian and English changelogs and improved navigation on GitHub Pages and GitVerse Pages.
+- Removed the duplicate GitHub Pages workflow. Built-in publishing uses the `/docs` folder of `master`.
+- Fixed the GitVerse attachment download `Accept` header for SHA-256 verification.
+
+## 1.0.4
+
+- GitVerse looks up releases by the exact tag. A manual run from `master` can check or publish an existing tag with a specified commit.
+- Added a check of the committed `VERSION` to the release instructions. The `v1.0.3` release stopped because the tagged commit contained version `1.0.2`.
+
+## 1.0.2
+
+- GitHub publishing uses the draft ID and upload URL returned by the API. A retry verifies existing assets and uploads missing files.
+- Added a GitVerse release API access check before the build.
+
+## 1.0.1
+
+- Release validation fetches the exact annotated tag object from `origin`.
+- Fixed Ruff errors when running tests on Linux. Removed the GitLab integration.
+
+## 1.0.0
+
+- The catalog includes .NET, Python, IaC, MkDocs, and Roadmap profiles. Make commands share Python tooling.
+- The generator stores applied profiles and the local verification contract in `templates.json`. The updater replays releases from SemVer tags.
+- Added bilingual Jekyll documentation, contribution templates, and catalog release automation.

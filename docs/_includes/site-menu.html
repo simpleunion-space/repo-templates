@@ -1,0 +1,17 @@
+<nav class="docs-nav" aria-label="{{ labels.menu | escape }}">
+  {% for group in navigation.groups %}
+    <section class="docs-nav-group">
+      <h2>{{ group.title[language] | escape }}</h2>
+      <ul role="list">
+        {% for item in group.pages %}
+          {% assign link = item[language] %}
+          <li>
+            <a href="{{ site_root }}{{ link.url | remove_first: '/' }}"
+               {% if link.url == page.url %}aria-current="page"{% endif %}
+               {% if link.lang %}hreflang="{{ link.lang }}"{% endif %}>{{ link.label | escape }}</a>
+          </li>
+        {% endfor %}
+      </ul>
+    </section>
+  {% endfor %}
+</nav>

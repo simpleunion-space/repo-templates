@@ -685,42 +685,10 @@ class TemplateCatalogTests(unittest.TestCase):
         workflows_content = {
             path.name: path.read_text(encoding="utf-8") for path in workflows.glob("*.yaml")
         }
-        self.assertEqual({"pages.yaml", "release.yaml"}, set(workflows_content))
+        self.assertEqual({"release.yaml"}, set(workflows_content))
         self.assertEqual(set(), {path.name for path in workflows.glob("*.yml")})
         for name, content in workflows_content.items():
             self.assertNotIn("pull_request_target", content, name)
-
-        pages = workflows_content["pages.yaml"]
-        self.assertNotIn("pull_request:", pages)
-        workflow = yaml.load(pages, Loader=yaml.BaseLoader)
-        self.assertEqual(["**"], workflow["on"]["push"]["branches"])
-        self.assertIn("workflow_dispatch", workflow["on"])
-        self.assertEqual(
-            "github.event_name == 'workflow_dispatch' || "
-            "github.ref_name == github.event.repository.default_branch",
-            workflow["jobs"]["build"]["if"],
-        )
-        self.assertNotIn("concurrency", workflow)
-        self.assertEqual(
-            {"contents": "read", "pages": "read"}, workflow["jobs"]["build"]["permissions"]
-        )
-        self.assertEqual("build", workflow["jobs"]["deploy"]["needs"])
-        self.assertEqual("true", workflow["jobs"]["deploy"]["concurrency"]["cancel-in-progress"])
-        for job in workflow["jobs"].values():
-            self.assertEqual("ubuntu-24.04", job["runs-on"])
-        self.assertNotIn("paths:", pages)
-        self.assertNotIn("Run repository tests", pages)
-        for action in (
-            "actions/checkout@v6",
-            "actions/configure-pages@v6",
-            "actions/jekyll-build-pages@v1",
-            "actions/upload-pages-artifact@v4",
-            "actions/deploy-pages@v4",
-        ):
-            self.assertIn(action, pages)
-        self.assertIn("source: ./docs", pages)
-        self.assertEqual(1, pages.count("pages: write"))
-        self.assertIn("id-token: write", pages)
 
         release = workflows_content["release.yaml"]
         self.assertIn("runs-on: ubuntu-24.04", release)
@@ -814,7 +782,9 @@ class TemplateCatalogTests(unittest.TestCase):
         for document in (ROOT / "docs" / "github.md", ROOT / "docs" / "github_EN.md"):
             content = document.read_text(encoding="utf-8")
             for required_text in (
-                "GitHub Actions",
+                "Deploy from a branch",
+                "`master`",
+                "`/docs`",
                 "vX.Y.Z",
                 "gh attestation verify",
                 "PULL_REQUEST_TEMPLATE.md",
@@ -833,36 +803,41 @@ class TemplateCatalogTests(unittest.TestCase):
             ):
                 self.assertNotIn(removed_text, content, document)
 
+        self.assertFalse(any(SOURCE.rglob(".github")))
+
+    def test_site_quick_start_and_changelog(self) -> None:
         for index, routes in (
             (
                 "index.md",
                 (
-                    "overview/",
                     "architecture/",
-                    "development/",
-                    "root-coverage/",
-                    "hosting/",
-                    "releases/",
+                    "template-adoption/",
+                    "template-update/",
+                    "changelog/",
                 ),
             ),
             (
                 "index_EN.md",
                 (
-                    "../overview-en/",
                     "../architecture_EN/",
-                    "../development_EN/",
-                    "../root-coverage_EN/",
-                    "../hosting_EN/",
-                    "../releases_EN/",
+                    "../template-adoption_EN/",
+                    "../template-update/",
+                    "../changelog_EN/",
                 ),
             ),
         ):
             content = (ROOT / "docs" / index).read_text(encoding="utf-8")
             self.assertIn("layout: default", content)
+            self.assertIn("make -f make/Makefile generate", content)
             for route in routes:
-                self.assertIn(f"]({route})", content)
+                self.assertIn(f'href="{route}"', content)
 
-        self.assertFalse(any(SOURCE.rglob(".github")))
+        for suffix, language in (("", "ru"), ("_EN", "en")):
+            changelog = ROOT / f"CHANGELOG{suffix}.md"
+            page = ROOT / "docs" / f"changelog{suffix}.md"
+            _, header, body = page.read_text(encoding="utf-8").split("---\n", 2)
+            self.assertEqual(language, yaml.safe_load(header)["lang"])
+            self.assertEqual(changelog.read_text(encoding="utf-8").strip(), body.strip())
 
     def test_profile_manifests_form_an_acyclic_graph(self) -> None:
         base = json.loads(

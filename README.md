@@ -33,6 +33,8 @@
 
 Версия каталога хранится в `VERSION`. Генератор записывает версии профилей, параметры и итоговые требования к путям в корневой `templates.json`. Для воспроизведения локального Git-тега выпуска задайте `CATALOG_VERSION`.
 
+[История изменений каталога](CHANGELOG.md) · [Changelog in English](CHANGELOG_EN.md)
+
 Для .NET-профилей `DOTNET_SDK_VERSION` выбирает SDK ветки `10.0` для `global.json` и Docker, а `TARGET_FRAMEWORK` принимает `net10.0`. Для Python-профилей `PYTHON_VERSION` задаёт образ, минимальную версию компонентов и цель Ruff.
 
 Команды обновления описаны в [инструкции](docs/template-update.md).

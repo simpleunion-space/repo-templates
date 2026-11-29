@@ -43,9 +43,10 @@ Profiles inherit through `parentProfile`. Overlays and fragments apply after the
 ```text
 repo-template/
 ├── VERSION, pyproject.toml  # catalog version and tool dependencies
+├── CHANGELOG.md, CHANGELOG_EN.md  # catalog change history
 ├── README*, AGENTS*, CODESTYLE*, repo-template.code-workspace  # commands, guidelines, and workspace
 ├── .gitignore, .dockerignore, .editorconfig, .gitattributes, .yamllint  # Git, Docker, editor, and YAML settings
-├── .github/{workflows/,ISSUE_TEMPLATE/,PULL_REQUEST_TEMPLATE.md}  # Pages, releases, issue forms, and PR template
+├── .github/{workflows/,ISSUE_TEMPLATE/,PULL_REQUEST_TEMPLATE.md}  # releases, issue forms, and PR template
 ├── docs/  # architecture, guides, and Jekyll configuration
 ├── make/{Makefile,common.mk}  # catalog targets and common task definitions
 ├── src/<profile>-tmpl/  # source files for the profiles below

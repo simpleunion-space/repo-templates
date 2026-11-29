@@ -13,7 +13,7 @@ Issue Forms: GitHub требует для них `.yml`; файл конфигу
 
 ## Pages
 
-В GitHub Pages выберите publishing source **GitHub Actions**. Workflow `Documentation Pages` собирает и публикует `docs/` из ветки по умолчанию либо при ручном запуске; для Pull Request автоматический workflow не запускается.
+В **Settings → Pages → Build and deployment → Source** выберите **Deploy from a branch**. Укажите ветку `master` и папку `/docs`, затем нажмите **Save**. GitHub Pages собирает и публикует сайт при обновлении `master`. [Настройка публикации из ветки](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site#publishing-from-a-branch)
 
 ## Release
 
