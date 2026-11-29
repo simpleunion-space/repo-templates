@@ -19,15 +19,23 @@ The checksum file is named `SHA256SUMS` on GitHub and `SHA256SUMS.txt` on GitVer
 ## Release procedure
 
 1. Deliver the commit containing the release configuration and the matching `VERSION` to GitHub and GitVerse.
-2. In GitVerse, open **CI/CD → Release** and run the workflow manually for `master`. The **Check GitVerse release API access** job reads the repository and its release list. On failure, use the request path, HTTP status, and API error code from the log. Check the token's access to the repository if the first request fails. If the first request succeeds and the list returns `404`, share the diagnostics with GitVerse support. Push the tag after the check passes. [Manual GitVerse workflows](https://gitverse.ru/docs/cicd/docs/triggers/#workflow_dispatch)
-3. From the catalog root, create one annotated tag. Replace `COMMIT_SHA` with the commit hash in this `v1.0.2` example. Push that tag to both remotes.
+2. From the catalog root, create one annotated tag. Replace `X.Y.Z` with the version in `VERSION` and `COMMIT_SHA` with the full commit hash. Push that tag to both remotes.
 
    ```shell
-   git tag -a v1.0.2 COMMIT_SHA -m "repo-template 1.0.2"
-   git push github refs/tags/v1.0.2
-   git push gitverse refs/tags/v1.0.2
+   git tag -a vX.Y.Z COMMIT_SHA -m "repo-template X.Y.Z"
+   git push github refs/tags/vX.Y.Z
+   git push gitverse refs/tags/vX.Y.Z
    ```
 
-4. On each platform, confirm the tag points to the same commit, CI passed, and both assets are available. Download the assets to the same directory and run `sha256sum -c SHA256SUMS` (use `sha256sum -c SHA256SUMS.txt` on GitVerse). The SHA-256 value must agree across both platforms.
+3. On each platform, confirm the tag points to the same commit, CI passed, and both assets are available. Download the assets to the same directory and run `sha256sum -c SHA256SUMS` (use `sha256sum -c SHA256SUMS.txt` on GitVerse). The SHA-256 value must agree across both platforms.
 
 If an upload is interrupted, retry the job for the same tag. CI checks existing files and uploads missing ones. A conflicting tag or checksum stops the job. GitHub and GitVerse publish the draft after verifying both assets.
+
+## Publishing an existing tag on GitVerse
+
+Deliver the updated configuration to `master` on GitVerse, then open **CI/CD → Release** and select that branch for a manual run. For `v1.0.2`, enter `tag=v1.0.2` and `commit=9dfda8f326482e224464399a3a55cdb7e7fde5ff`. [Manual GitVerse workflows](https://gitverse.ru/docs/cicd/docs/triggers/#workflow_dispatch)
+
+1. Run in `check` mode. It verifies the annotated tag in `origin` and reads the release by tag. A missing release for a verified tag allows publication to proceed.
+2. Run in `publish` mode using the same `tag` and `commit`. GitVerse runs the checks and build in a separate checkout of the tagged commit and publishes using the tooling from `master`. Compare both assets with the GitHub release.
+
+If GitVerse returns `REPO_NOT_FOUND`, save the request path, HTTP status, and API code from the log for GitVerse support. [Get a release by tag](https://gitverse.ru/docs/developers/public-api/releases/api-get-releases-tags)

@@ -4,53 +4,73 @@ on:
   push:
     tags:
       - "v*"
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing annotated release tag
+        required: true
+        type: string
+      commit:
+        description: Expected full commit SHA
+        required: true
+        type: string
+      mode:
+        description: Check access or publish the release
+        required: true
+        type: choice
+        options: [check, publish]
+        default: check
 
 jobs:
-  access:
-    name: Check GitVerse release API access
-    if: ${{ gitverse.event_name == 'push' || gitverse.ref == 'refs/heads/master' }}
+  release:
+    name: Check or publish catalog release
+    if: >-
+      ${{ (gitverse.event_name == 'push' && startsWith(gitverse.ref, 'refs/tags/')) ||
+          (gitverse.event_name == 'workflow_dispatch' && gitverse.ref == 'refs/heads/master') }}
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: release-tools
+    env:
+      RELEASE_TAG: ${{ gitverse.event_name == 'push' && gitverse.ref_name || inputs.tag }}
+      RELEASE_COMMIT: ${{ gitverse.event_name == 'push' && gitverse.sha || inputs.commit }}
+      RELEASE_MODE: ${{ gitverse.event_name == 'push' && 'publish' || inputs.mode }}
+      GITVERSE_REPOSITORY: ${{ gitverse.repository }}
     steps:
       - name: Check out release tooling
         uses: actions/checkout@v4
         with:
+          path: release-tools
           persist-credentials: false
+      - name: Check out tagged commit
+        uses: actions/checkout@v4
+        with:
+          path: release-source
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          fetch-depth: 0
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - name: Read repository and release list
+      - name: Check GitVerse release API access
         env:
-          GITVERSE_REPOSITORY: ${{ gitverse.repository }}
           GITVERSE_API_TOKEN: ${{ secrets.REPO_RELEASE_TOKEN }}
-        run: python3 -m tools.scripts.release_workflow gitverse-preflight
-
-  release:
-    name: Build and publish catalog release
-    if: ${{ gitverse.event_name == 'push' && startsWith(gitverse.ref, 'refs/tags/') }}
-    needs: [access]
-    runs-on: ubuntu-latest
-    env:
-      RELEASE_TAG: ${{ gitverse.ref_name }}
-      RELEASE_COMMIT: ${{ gitverse.sha }}
-      GITVERSE_REPOSITORY: ${{ gitverse.repository }}
-    steps:
-      - name: Check out tagged commit
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+        run: python3 -m tools.scripts.release_workflow gitverse-preflight --source-root ../release-source
       - name: Install release tools
+        if: ${{ env.RELEASE_MODE == 'publish' }}
         run: |
           export DEBIAN_FRONTEND=noninteractive
           if [ "$(id -u)" -eq 0 ]; then set -- apt-get; else set -- sudo apt-get; fi
           "$@" update
-          "$@" install -y --no-install-recommends build-essential ca-certificates git python3 python3-venv ruby-full
+          "$@" install -y --no-install-recommends build-essential ca-certificates git ruby-full
       - name: Check and build catalog
-        run: python3 -m tools.scripts.release_workflow checks
+        if: ${{ env.RELEASE_MODE == 'publish' }}
+        run: python3 -m tools.scripts.release_workflow checks --source-root ../release-source
       - name: Create deterministic release archive
-        run: python3 -m tools.scripts.release_workflow archive
+        if: ${{ env.RELEASE_MODE == 'publish' }}
+        run: python3 -m tools.scripts.release_workflow archive --source-root ../release-source
       - name: Publish verified release assets
+        if: ${{ env.RELEASE_MODE == 'publish' }}
         env:
           GITVERSE_API_TOKEN: ${{ secrets.REPO_RELEASE_TOKEN }}
-        run: python3 -m tools.scripts.release_workflow publish --host gitverse
+        run: python3 -m tools.scripts.release_workflow publish --host gitverse --source-root ../release-source

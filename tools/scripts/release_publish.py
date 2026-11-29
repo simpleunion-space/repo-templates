@@ -15,6 +15,14 @@ GITHUB_UPLOAD_BASE = "https://uploads.github.com"
 GITVERSE_API_BASE = "https://api.gitverse.ru"
 
 
+class ApiError(ValueError):
+    def __init__(self, method, url, status, code=None):
+        self.status = status
+        self.code = code
+        detail = f"HTTP {status}, {code}" if code else f"HTTP {status}"
+        super().__init__(f"{method} {url} failed ({detail})")
+
+
 class DownloadRedirects(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if req.get_method() != "GET" or urlsplit(newurl).scheme != "https":
@@ -46,17 +54,17 @@ class Api:
             with self.opener.open(request, timeout=120) as response:
                 return response.read()
         except HTTPError as error:
-            status = f"HTTP {error.code}"
+            code = None
             with error:
                 if base == GITVERSE_API_BASE:
                     try:
                         code = json.loads(error.read(4096)).get("error", {}).get("code")
                     except (ValueError, AttributeError):
                         code = None
-                    if isinstance(code, str) and re.fullmatch(r"[A-Z0-9_]{1,64}", code):
-                        status += f", {code}"
+                    if not isinstance(code, str) or not re.fullmatch(r"[A-Z0-9_]{1,64}", code):
+                        code = None
             route = urlsplit(path).path
-            raise ValueError(f"{method} {base}{route} failed ({status})") from None
+            raise ApiError(method, f"{base}{route}", error.code, code) from None
 
     def json(self, method, path, payload=None):
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
@@ -154,13 +162,28 @@ def release_api(host):
     return Api(base, f"Bearer {token}", accept=accept), repo_path(repository)
 
 
-def check_gitverse_access():
-    """Test access with the CI credential using only the two read endpoints."""
+def gitverse_release_by_tag(api, releases, tag):
+    try:
+        release = api.json("GET", f"{releases}/tags/{component(tag)}")
+    except ApiError as error:
+        if error.status == 404 and error.code == "RELEASE_OR_TAG_NOT_FOUND":
+            return None
+        raise
+    if release["tag_name"] != tag:
+        raise ValueError(f"Unexpected GitVerse release for {tag}")
+    return release
+
+
+def check_gitverse_access(tag):
+    """Test access to GitVerse's repository and exact release for a verified tag."""
     api, repository = release_api("gitverse")
     api.json("GET", repository)
     print(f"GitVerse repository is accessible: {repository}", flush=True)
-    release_page(api, f"{repository}/releases")
-    print("GitVerse release listing is accessible", flush=True)
+    release = gitverse_release_by_tag(api, f"{repository}/releases", tag)
+    if release is None:
+        print(f"GitVerse has no release for the verified tag {tag}", flush=True)
+    else:
+        print(f"GitVerse release for {tag} is accessible", flush=True)
 
 
 def github_upload_path(release, path):
@@ -186,7 +209,10 @@ def publish_draft_host(host, tag, commit, files, verify_tag):
     github = host == "github"
     api, repository = release_api(host)
     releases = f"{repository}/releases"
-    release = selected_release(listed_releases(api, releases), tag)
+    if github:
+        release = selected_release(listed_releases(api, releases), tag)
+    else:
+        release = gitverse_release_by_tag(api, releases, tag)
     if release is None:
         verify_tag()
         draft = {
@@ -200,9 +226,17 @@ def publish_draft_host(host, tag, commit, files, verify_tag):
             draft["generate_release_notes"] = True
         else:
             draft["body"] = f"Catalog release {tag} ({commit})."
-        release = api.json("POST", releases, draft)
-        if release["tag_name"] != tag or not release["draft"]:
-            raise ValueError(f"Unexpected draft returned for {tag}")
+        try:
+            release = api.json("POST", releases, draft)
+        except ApiError as error:
+            if github or error.status != 409:
+                raise
+            release = gitverse_release_by_tag(api, releases, tag)
+            if release is None:
+                raise
+        else:
+            if release["tag_name"] != tag or not release["draft"]:
+                raise ValueError(f"Unexpected draft returned for {tag}")
 
     release_id = release["id"]
     path = f"{releases}/{component(release_id)}"

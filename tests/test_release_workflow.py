@@ -20,6 +20,7 @@ COMMIT = "a" * 40
 REPOSITORY = "/repos/org/repo"
 RELEASES = f"{REPOSITORY}/releases"
 RELEASE_PAGE = f"{RELEASES}?per_page=30&page=1"
+GITVERSE_RELEASE_BY_TAG = f"{RELEASES}/tags/v1.0.0-rc.1%2Bbuild.2"
 
 
 class ReleaseWorkflowTests(unittest.TestCase):
@@ -99,6 +100,38 @@ class ReleaseWorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "event does not match"):
             workflow.source(self.root, "v1.0.0", other_commit)
 
+    def test_gitverse_stages_use_the_verified_source_checkout(self):
+        commit = self.git("rev-parse", "HEAD")
+        self.git("commit", "--allow-empty", "--quiet", "-m", "Different tooling commit")
+        other_commit = self.git("rev-parse", "HEAD")
+        checkout = self.directory / "source"
+        workflow.git(self.directory, "clone", "--quiet", str(self.root), checkout)
+        workflow.git(checkout, "checkout", "--quiet", "--detach", commit)
+        with (
+            patch.dict(os.environ, {"RELEASE_TAG": "v1.0.0", "RELEASE_COMMIT": commit}),
+            patch.object(workflow, "check_gitverse_access") as check_access,
+            patch.object(workflow, "check_catalog") as build,
+            patch.object(workflow.sys, "argv", ["release_workflow"]),
+        ):
+            workflow.sys.argv[1:] = ["gitverse-preflight", "--source-root", str(checkout)]
+            workflow.main()
+            check_access.assert_called_once_with("v1.0.0")
+            build.assert_not_called()
+            workflow.sys.argv[1] = "checks"
+            workflow.main()
+            build.assert_called_once_with(checkout)
+            workflow.sys.argv[1] = "archive"
+            workflow.main()
+            self.assertTrue((checkout / workflow.ASSET_DIRECTORY / workflow.CHECKSUMS).is_file())
+            check_access.reset_mock()
+            workflow.sys.argv[1] = "gitverse-preflight"
+            with (
+                patch.dict(os.environ, {"RELEASE_COMMIT": other_commit}),
+                self.assertRaisesRegex(SystemExit, "event does not match the tagged commit"),
+            ):
+                workflow.main()
+            check_access.assert_not_called()
+
     def test_remote_tag_is_resolved_and_moved_tag_is_rejected(self):
         commit = workflow.source(self.root, "v1.0.0")
         workflow.verify_remote_tag(self.root, "v1.0.0", commit)
@@ -160,6 +193,11 @@ class PublicationTests(unittest.TestCase):
         }
         self.github_assets = [
             {"name": file.name, "digest": f"sha256:{digest}"} for file, digest in self.files.items()
+        ]
+        self.gitverse_draft = {"id": 2, "tag_name": TAG, "draft": True, "assets": []}
+        self.gitverse_assets = [
+            self.github_assets[0],
+            {**self.github_assets[1], "name": "SHA256SUMS.txt"},
         ]
         self.verify = Mock()
         self.api = self.enterContext(patch.object(publisher, "Api")).return_value
@@ -250,7 +288,7 @@ class PublicationTests(unittest.TestCase):
         self.api.request.assert_not_called()
 
     def test_gitverse_resumes_a_partial_draft_then_leaves_it_untouched(self):
-        draft = {"id": 2, "tag_name": TAG, "draft": True}
+        draft = self.gitverse_draft
         first = {
             "name": self.archive.name,
             "url": "https://api.gitverse.ru/public/api/attachments/1",
@@ -258,10 +296,10 @@ class PublicationTests(unittest.TestCase):
         final = {**draft, "assets": [first, {"id": 2, "name": "SHA256SUMS.txt"}]}
         published = {**final, "draft": False}
         self.api.json.side_effect = [
-            [{**draft, "assets": [first]}],
+            {**draft, "assets": [first]},
             final,
             published,
-            [published],
+            published,
         ]
         self.api.request.side_effect = [
             self.archive.read_bytes(),
@@ -280,6 +318,81 @@ class PublicationTests(unittest.TestCase):
         )
         self.assertEqual(1, sum(call.args[0] == "PATCH" for call in self.api.json.call_args_list))
         self.assertEqual("/public/api/attachments/1", self.api.request.call_args_list[0].args[1])
+
+    def test_gitverse_creates_only_for_a_verified_tag_without_a_release(self):
+        missing = publisher.ApiError(
+            "GET", GITVERSE_RELEASE_BY_TAG, 404, "RELEASE_OR_TAG_NOT_FOUND"
+        )
+        final = {**self.gitverse_draft, "assets": self.gitverse_assets}
+        create = call(
+            "POST",
+            RELEASES,
+            {
+                "tag_name": TAG,
+                "target_commitish": COMMIT,
+                "name": TAG,
+                "draft": True,
+                "prerelease": True,
+                "body": f"Catalog release {TAG} ({COMMIT}).",
+            },
+        )
+        self.api.json.side_effect = [missing, self.gitverse_draft, final, {**final, "draft": False}]
+        publisher.publish("gitverse", TAG, COMMIT, self.files, self.verify)
+        self.assertEqual(
+            [
+                call("GET", GITVERSE_RELEASE_BY_TAG),
+                create,
+                call("GET", f"{RELEASES}/2"),
+                call("PATCH", f"{RELEASES}/2", {"draft": False}),
+            ],
+            self.api.json.call_args_list,
+        )
+        self.assertEqual(2, self.api.upload.call_count)
+
+        self.api.reset_mock()
+        self.verify.reset_mock()
+        self.api.json.side_effect = [missing]
+        self.verify.side_effect = [None, ValueError("remote tag moved")]
+        with self.assertRaisesRegex(ValueError, "remote tag moved"):
+            publisher.publish("gitverse", TAG, COMMIT, self.files, self.verify)
+        self.api.json.assert_called_once_with("GET", GITVERSE_RELEASE_BY_TAG)
+        self.api.upload.assert_not_called()
+
+    def test_gitverse_create_conflict_is_recovered_by_exact_tag(self):
+        missing = publisher.ApiError(
+            "GET", GITVERSE_RELEASE_BY_TAG, 404, "RELEASE_OR_TAG_NOT_FOUND"
+        )
+        conflict = publisher.ApiError("POST", RELEASES, 409, "CONFLICT")
+        published = {**self.gitverse_draft, "draft": False, "assets": self.gitverse_assets}
+        self.api.json.side_effect = [missing, conflict, published]
+        publisher.publish("gitverse", TAG, COMMIT, self.files, self.verify)
+        self.assertEqual(
+            [
+                ("GET", GITVERSE_RELEASE_BY_TAG),
+                ("POST", RELEASES),
+                ("GET", GITVERSE_RELEASE_BY_TAG),
+            ],
+            [operation.args[:2] for operation in self.api.json.call_args_list],
+        )
+        self.api.upload.assert_not_called()
+        self.api.json.side_effect = [missing, conflict, {**published, "tag_name": "v2.0.0"}]
+        with self.assertRaisesRegex(ValueError, "Unexpected GitVerse release"):
+            publisher.publish("gitverse", TAG, COMMIT, self.files, self.verify)
+
+    def test_gitverse_repo_not_found_stops_lookup_and_reports_create_errors(self):
+        not_found = publisher.ApiError("GET", GITVERSE_RELEASE_BY_TAG, 404, "REPO_NOT_FOUND")
+        self.api.json.side_effect = not_found
+        with self.assertRaisesRegex(ValueError, "GET .*HTTP 404, REPO_NOT_FOUND"):
+            publisher.publish("gitverse", TAG, COMMIT, self.files, self.verify)
+        self.api.json.assert_called_once_with("GET", GITVERSE_RELEASE_BY_TAG)
+
+        self.api.json.side_effect = [
+            publisher.ApiError("GET", GITVERSE_RELEASE_BY_TAG, 404, "RELEASE_OR_TAG_NOT_FOUND"),
+            publisher.ApiError("POST", RELEASES, 404, "REPO_NOT_FOUND"),
+        ]
+        with self.assertRaisesRegex(ValueError, "POST .*HTTP 404, REPO_NOT_FOUND"):
+            publisher.publish("gitverse", TAG, COMMIT, self.files, self.verify)
+        self.api.upload.assert_not_called()
 
     def test_removed_hosts_are_rejected_before_contacting_a_release_host(self):
         for host in ("gitlab", "gitflic"):
@@ -328,19 +441,20 @@ class GitVerseAccessTests(unittest.TestCase):
                 clear=True,
             )
         )
-        self.enterContext(
-            patch.object(workflow.sys, "argv", ["release_workflow", "gitverse-preflight"])
-        )
         self.opener = self.enterContext(patch.object(publisher, "build_opener")).return_value
 
-    def test_gitverse_preflight_reads_repository_and_release_list(self):
-        self.opener.open.side_effect = [io.BytesIO(b'{"full_name":"org/repo"}'), io.BytesIO(b"[]")]
+    def test_gitverse_preflight_reads_repository_and_release_by_tag(self):
+        release = {"tag_name": TAG, "id": 2}
+        self.opener.open.side_effect = [
+            io.BytesIO(b'{"full_name":"org/repo"}'),
+            io.BytesIO(json.dumps(release).encode()),
+        ]
         with redirect_stdout(io.StringIO()) as stdout:
-            workflow.main()
-        self.assertIn("GitVerse release listing is accessible", stdout.getvalue())
+            publisher.check_gitverse_access(TAG)
+        self.assertIn(f"GitVerse release for {TAG} is accessible", stdout.getvalue())
         requests = [operation.args[0] for operation in self.opener.open.call_args_list]
         self.assertEqual(
-            [f"https://api.gitverse.ru{path}" for path in (REPOSITORY, RELEASE_PAGE)],
+            [f"https://api.gitverse.ru{path}" for path in (REPOSITORY, GITVERSE_RELEASE_BY_TAG)],
             [request.full_url for request in requests],
         )
         self.assertTrue(all(request.get_method() == "GET" for request in requests))
@@ -351,12 +465,31 @@ class GitVerseAccessTests(unittest.TestCase):
             )
         )
 
+    def test_gitverse_preflight_reports_missing_release_for_verified_tag(self):
+        url = f"https://api.gitverse.ru{GITVERSE_RELEASE_BY_TAG}"
+        error = HTTPError(
+            url,
+            404,
+            "Not Found",
+            {},
+            io.BytesIO(b'{"error":{"code":"RELEASE_OR_TAG_NOT_FOUND"}}'),
+        )
+        self.opener.open.side_effect = [io.BytesIO(b'{"full_name":"org/repo"}'), error]
+        with redirect_stdout(io.StringIO()) as stdout:
+            publisher.check_gitverse_access(TAG)
+        self.assertIn(f"GitVerse has no release for the verified tag {TAG}", stdout.getvalue())
+        self.assertEqual(
+            ["GET", "GET"],
+            [operation.args[0].get_method() for operation in self.opener.open.call_args_list],
+        )
+
     def test_gitverse_preflight_fails_at_the_denied_endpoint(self):
         for code, route, error_code in (
             (401, REPOSITORY, "UNAUTHORIZED"),
             (403, REPOSITORY, "FORBIDDEN"),
-            (404, REPOSITORY, "NOT_FOUND"),
-            (404, RELEASE_PAGE, "RELEASES_UNAVAILABLE"),
+            (404, REPOSITORY, "REPO_NOT_FOUND"),
+            (404, GITVERSE_RELEASE_BY_TAG, "REPO_NOT_FOUND"),
+            (404, GITVERSE_RELEASE_BY_TAG, "NOT_FOUND"),
         ):
             with self.subTest(code=code, route=route):
                 self.opener.open.reset_mock()
@@ -368,9 +501,9 @@ class GitVerseAccessTests(unittest.TestCase):
 
                 with (
                     redirect_stdout(io.StringIO()) as stdout,
-                    self.assertRaises(SystemExit) as fail,
+                    self.assertRaises(publisher.ApiError) as fail,
                 ):
-                    workflow.main()
+                    publisher.check_gitverse_access(TAG)
                 self.assertIn(f"HTTP {code}, {error_code}", str(fail.exception))
                 self.assertNotIn("raw fixture response", str(fail.exception))
                 self.assertNotIn("fixture-token", str(fail.exception))

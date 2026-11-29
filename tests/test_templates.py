@@ -620,39 +620,60 @@ class TemplateCatalogTests(unittest.TestCase):
         for name in ("hosting.md", "hosting_EN.md"):
             self.assertIn(f"`{merge_template}`", (ROOT / "docs" / name).read_text(encoding="utf-8"))
 
-    def test_gitverse_manual_access_check_and_tag_only_release(self) -> None:
+    def test_gitverse_tag_push_and_manual_release_use_a_separate_source_checkout(self) -> None:
         verse = yaml.load(
             (ROOT / ".gitverse/workflows/release.yaml").read_text(encoding="utf-8"),
             Loader=yaml.BaseLoader,
         )
-        self.assertEqual({"push": {"tags": ["v*"]}, "workflow_dispatch": {}}, verse["on"])
-        access = verse["jobs"]["access"]
+        self.assertEqual({"push", "workflow_dispatch"}, set(verse["on"]))
+        self.assertEqual({"tags": ["v*"]}, verse["on"]["push"])
+        inputs = verse["on"]["workflow_dispatch"]["inputs"]
+        self.assertEqual({"tag", "commit", "mode"}, set(inputs))
+        for key in ("tag", "commit"):
+            self.assertEqual("string", inputs[key]["type"])
+            self.assertEqual("true", inputs[key]["required"])
+        self.assertEqual("choice", inputs["mode"]["type"])
+        self.assertEqual(["check", "publish"], inputs["mode"]["options"])
+        self.assertEqual("check", inputs["mode"]["default"])
         release = verse["jobs"]["release"]
-        self.assertEqual(
-            "${{ gitverse.event_name == 'push' || gitverse.ref == 'refs/heads/master' }}",
-            access["if"],
-        )
-        self.assertEqual(
-            "${{ gitverse.event_name == 'push' && startsWith(gitverse.ref, 'refs/tags/') }}",
+        self.assertIn(
+            "gitverse.event_name == 'push' && startsWith(gitverse.ref, 'refs/tags/')",
             release["if"],
         )
-        self.assertEqual(["access"], release["needs"])
-        self.assertEqual("ubuntu-latest", access["runs-on"])
-        self.assertEqual("ubuntu-latest", release["runs-on"])
-        token = "${{ secrets.REPO_RELEASE_TOKEN }}"
-        self.assertEqual(
-            ["python3 -m tools.scripts.release_workflow gitverse-preflight"],
-            [step["run"] for step in access["steps"] if "run" in step],
+        self.assertIn(
+            "gitverse.event_name == 'workflow_dispatch' && gitverse.ref == 'refs/heads/master'",
+            release["if"],
         )
-        self.assertEqual(token, access["steps"][-1]["env"]["GITVERSE_API_TOKEN"])
+        self.assertEqual("ubuntu-latest", release["runs-on"])
+        self.assertEqual("release-tools", release["defaults"]["run"]["working-directory"])
+        for name, event, manual in (
+            ("RELEASE_TAG", "gitverse.ref_name", "inputs.tag"),
+            ("RELEASE_COMMIT", "gitverse.sha", "inputs.commit"),
+            ("RELEASE_MODE", "'publish'", "inputs.mode"),
+        ):
+            self.assertEqual(
+                f"${{{{ gitverse.event_name == 'push' && {event} || {manual} }}}}",
+                release["env"][name],
+            )
         steps = release["steps"]
-        expected = [
-            f"python3 -m tools.scripts.release_workflow {operation}"
-            for operation in ("checks", "archive", "publish --host gitverse")
-        ]
-        self.assertEqual(expected, [step["run"] for step in steps if step.get("run") in expected])
-        publish = next(step for step in steps if step.get("run") == expected[-1])
-        self.assertEqual(token, publish["env"]["GITVERSE_API_TOKEN"])
+        self.assertEqual("release-tools", steps[0]["with"]["path"])
+        self.assertEqual("release-source", steps[1]["with"]["path"])
+        self.assertEqual("refs/tags/${{ env.RELEASE_TAG }}", steps[1]["with"]["ref"])
+        access = next(step for step in steps if step["name"] == "Check GitVerse release API access")
+        self.assertNotIn("if", access)
+        commands = [step for step in steps if "run" in step and step["run"].startswith("python3")]
+        self.assertEqual(
+            [
+                f"python3 -m tools.scripts.release_workflow {stage} --source-root ../release-source"
+                for stage in ("gitverse-preflight", "checks", "archive", "publish --host gitverse")
+            ],
+            [step["run"] for step in commands],
+        )
+        for step in steps[steps.index(access) + 1 :]:
+            self.assertEqual("${{ env.RELEASE_MODE == 'publish' }}", step["if"])
+        token = "${{ secrets.REPO_RELEASE_TOKEN }}"
+        self.assertEqual(token, access["env"]["GITVERSE_API_TOKEN"])
+        self.assertEqual(token, commands[-1]["env"]["GITVERSE_API_TOKEN"])
         for path in (".gitlab", ".gitlab-ci.yml", "gitflic-ci.yaml"):
             self.assertFalse((ROOT / path).exists(), path)
 

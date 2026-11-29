@@ -174,23 +174,24 @@ def main():
         "stage", choices=("gitverse-preflight", "source", "checks", "archive", "publish")
     )
     parser.add_argument("--host", choices=RELEASE_HOSTS)
+    parser.add_argument("--source-root", type=Path, default=Path.cwd())
     args = parser.parse_args()
     if (args.stage == "publish") != bool(args.host):
         parser.error("--host is required only for publish")
     try:
-        if args.stage == "gitverse-preflight":
-            check_gitverse_access()
-            return
-        root = Path.cwd()
+        root = args.source_root.resolve()
         tag = os.environ["RELEASE_TAG"]
         expected_commit = os.environ["RELEASE_COMMIT"]
         if not expected_commit:
             raise ValueError("The CI commit identifier is empty")
-        if args.stage in {"source", "checks"}:
+        if args.stage in {"source", "gitverse-preflight"}:
             fetch_release_tag(root, tag)
         commit = source(root, tag, expected_commit)
         print(f"Verified release {tag} at {commit}", flush=True)
-        if args.stage == "checks":
+        if args.stage == "gitverse-preflight":
+            verify_remote_tag(root, tag, commit)
+            check_gitverse_access(tag)
+        elif args.stage == "checks":
             check_catalog(root)
         elif args.stage == "archive":
             archive(root, tag, commit)
