@@ -13,7 +13,7 @@ from pathlib import Path
 from tools.build_catalog import sha256_file
 from tools.generators.manifest import version
 from tools.generators.release import git
-from tools.scripts.release_publish import RELEASE_HOSTS, publish
+from tools.scripts.release_publish import RELEASE_HOSTS, check_gitverse_access, publish
 
 ASSET_DIRECTORY = Path("release-assets")
 CHECKSUMS = "SHA256SUMS"
@@ -170,12 +170,17 @@ def check_catalog(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=("source", "checks", "archive", "publish"))
+    parser.add_argument(
+        "stage", choices=("gitverse-preflight", "source", "checks", "archive", "publish")
+    )
     parser.add_argument("--host", choices=RELEASE_HOSTS)
     args = parser.parse_args()
     if (args.stage == "publish") != bool(args.host):
         parser.error("--host is required only for publish")
     try:
+        if args.stage == "gitverse-preflight":
+            check_gitverse_access()
+            return
         root = Path.cwd()
         tag = os.environ["RELEASE_TAG"]
         expected_commit = os.environ["RELEASE_COMMIT"]
@@ -192,7 +197,7 @@ def main():
         elif args.stage == "publish":
             files = release_files(root, tag)
             publish(args.host, tag, commit, files, lambda: verify_remote_tag(root, tag, commit))
-    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError) as error:
         sys.exit(str(error))
 
 

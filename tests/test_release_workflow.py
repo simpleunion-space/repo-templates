@@ -2,19 +2,24 @@
 
 import hashlib
 import io
+import json
 import os
 import tarfile
 import tempfile
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
+from urllib.error import HTTPError
 
 from tools.scripts import release_publish as publisher
 from tools.scripts import release_workflow as workflow
 
 TAG = "v1.0.0-rc.1+build.2"
 COMMIT = "a" * 40
+REPOSITORY = "/repos/org/repo"
+RELEASES = f"{REPOSITORY}/releases"
+RELEASE_PAGE = f"{RELEASES}?per_page=30&page=1"
 
 
 class ReleaseWorkflowTests(unittest.TestCase):
@@ -145,6 +150,17 @@ class PublicationTests(unittest.TestCase):
             file: hashlib.sha256(file.read_bytes()).hexdigest()
             for file in (self.archive, self.sums)
         }
+        self.github_draft = {
+            "id": 1,
+            "tag_name": TAG,
+            "html_url": "https://github.com/org/repo/releases/tag/untagged-abc",
+            "upload_url": "https://uploads.github.com/repos/org/repo/releases/1/assets{?name,label}",
+            "draft": True,
+            "assets": [],
+        }
+        self.github_assets = [
+            {"name": file.name, "digest": f"sha256:{digest}"} for file, digest in self.files.items()
+        ]
         self.verify = Mock()
         self.api = self.enterContext(patch.object(publisher, "Api")).return_value
         self.enterContext(
@@ -159,22 +175,79 @@ class PublicationTests(unittest.TestCase):
             )
         )
 
-    def test_github_creates_only_a_draft_for_an_existing_tag(self):
-        assets = [
-            {"name": file.name, "digest": f"sha256:{digest}"} for file, digest in self.files.items()
-        ]
-        draft = {"id": 1, "tag_name": TAG, "draft": True, "assets": []}
-        self.api.json.side_effect = [[], [draft], {**draft, "assets": assets}, None]
-        with patch.object(publisher.subprocess, "run") as command:
+    def test_github_uses_new_draft_id_even_with_untagged_html_url(self):
+        final = {**self.github_draft, "assets": self.github_assets}
+        self.api.json.side_effect = [[], self.github_draft, final, {**final, "draft": False}]
+        publisher.publish("github", TAG, COMMIT, self.files, self.verify)
+
+        self.assertEqual(
+            [
+                call("GET", RELEASE_PAGE),
+                call(
+                    "POST",
+                    RELEASES,
+                    {
+                        "tag_name": TAG,
+                        "target_commitish": COMMIT,
+                        "name": TAG,
+                        "draft": True,
+                        "prerelease": True,
+                        "generate_release_notes": True,
+                    },
+                ),
+                call("GET", f"{RELEASES}/1"),
+                call("PATCH", f"{RELEASES}/1", {"draft": False}),
+            ],
+            self.api.json.call_args_list,
+        )
+        self.assertEqual(
+            [
+                call(
+                    "POST",
+                    f"{RELEASES}/1/assets?name={file.name}",
+                    base="https://uploads.github.com",
+                    data=file.read_bytes(),
+                    content_type="application/octet-stream",
+                )
+                for file in self.files
+            ],
+            self.api.request.call_args_list,
+        )
+
+    def test_github_resumes_partial_draft_and_keeps_published_release(self):
+        draft = {**self.github_draft, "assets": self.github_assets[:1]}
+        final = {**draft, "assets": self.github_assets}
+        published = {**final, "draft": False}
+        self.api.json.side_effect = [[draft], final, published, [published]]
+        for _ in range(2):
             publisher.publish("github", TAG, COMMIT, self.files, self.verify)
-        operations = [call.args[0] for call in command.call_args_list]
-        self.assertEqual(["gh", "release", "create", TAG], operations[0][:4])
-        self.assertIn("--verify-tag", operations[0])
-        self.assertIn("--draft", operations[0])
-        self.assertIn("--prerelease", operations[0])
-        self.assertEqual([str(self.archive), str(self.sums)], [op[4] for op in operations[1:]])
-        self.assertTrue(all("--clobber" not in op for op in operations))
-        self.api.json.assert_called_with("PATCH", "/repos/org/repo/releases/1", {"draft": False})
+        self.api.request.assert_called_once_with(
+            "POST",
+            f"{RELEASES}/1/assets?name=SHA256SUMS",
+            base="https://uploads.github.com",
+            data=self.sums.read_bytes(),
+            content_type="application/octet-stream",
+        )
+        self.assertEqual(
+            [
+                call("GET", RELEASE_PAGE),
+                call("GET", f"{RELEASES}/1"),
+                call("PATCH", f"{RELEASES}/1", {"draft": False}),
+                call("GET", RELEASE_PAGE),
+            ],
+            self.api.json.call_args_list,
+        )
+
+    def test_github_rejects_upload_url_for_another_host_or_release(self):
+        for upload_url in (
+            "https://example.invalid/repos/org/repo/releases/1/assets{?name,label}",
+            "https://uploads.github.com/repos/org/repo/releases/2/assets{?name,label}",
+        ):
+            with self.subTest(upload_url=upload_url):
+                self.api.json.return_value = [{**self.github_draft, "upload_url": upload_url}]
+                with self.assertRaisesRegex(ValueError, "Unexpected GitHub asset upload URL"):
+                    publisher.publish("github", TAG, COMMIT, self.files, self.verify)
+        self.api.request.assert_not_called()
 
     def test_gitverse_resumes_a_partial_draft_then_leaves_it_untouched(self):
         draft = {"id": 2, "tag_name": TAG, "draft": True}
@@ -183,11 +256,12 @@ class PublicationTests(unittest.TestCase):
             "url": "https://api.gitverse.ru/public/api/attachments/1",
         }
         final = {**draft, "assets": [first, {"id": 2, "name": "SHA256SUMS.txt"}]}
+        published = {**final, "draft": False}
         self.api.json.side_effect = [
             [{**draft, "assets": [first]}],
             final,
-            None,
-            [{**final, "draft": False}],
+            published,
+            [published],
         ]
         self.api.request.side_effect = [
             self.archive.read_bytes(),
@@ -233,19 +307,78 @@ class PublicationTests(unittest.TestCase):
                 "assets": [{"name": self.archive.name, "digest": f"sha256:{'0' * 64}"}],
             }
         ]
-        with (
-            patch.object(publisher.subprocess, "run") as command,
-            self.assertRaisesRegex(ValueError, "Conflicting release asset"),
-        ):
+        with self.assertRaisesRegex(ValueError, "Conflicting release asset"):
             publisher.publish("github", TAG, COMMIT, self.files, self.verify)
-        command.assert_not_called()
         self.api.request.assert_not_called()
+        self.api.json.assert_called_once_with("GET", RELEASE_PAGE)
 
     def test_remote_tag_failure_prevents_all_api_operations(self):
         self.verify.side_effect = ValueError("remote tag moved")
         with self.assertRaisesRegex(ValueError, "remote tag moved"):
             publisher.publish("gitverse", TAG, COMMIT, self.files, self.verify)
         publisher.Api.assert_not_called()
+
+
+class GitVerseAccessTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                {"GITVERSE_REPOSITORY": "org/repo", "GITVERSE_API_TOKEN": "fixture-token"},
+                clear=True,
+            )
+        )
+        self.enterContext(
+            patch.object(workflow.sys, "argv", ["release_workflow", "gitverse-preflight"])
+        )
+        self.opener = self.enterContext(patch.object(publisher, "build_opener")).return_value
+
+    def test_gitverse_preflight_reads_repository_and_release_list(self):
+        self.opener.open.side_effect = [io.BytesIO(b'{"full_name":"org/repo"}'), io.BytesIO(b"[]")]
+        with redirect_stdout(io.StringIO()) as stdout:
+            workflow.main()
+        self.assertIn("GitVerse release listing is accessible", stdout.getvalue())
+        requests = [operation.args[0] for operation in self.opener.open.call_args_list]
+        self.assertEqual(
+            [f"https://api.gitverse.ru{path}" for path in (REPOSITORY, RELEASE_PAGE)],
+            [request.full_url for request in requests],
+        )
+        self.assertTrue(all(request.get_method() == "GET" for request in requests))
+        self.assertTrue(
+            all(
+                request.get_header("Authorization") == "Bearer fixture-token"
+                for request in requests
+            )
+        )
+
+    def test_gitverse_preflight_fails_at_the_denied_endpoint(self):
+        for code, route, error_code in (
+            (401, REPOSITORY, "UNAUTHORIZED"),
+            (403, REPOSITORY, "FORBIDDEN"),
+            (404, REPOSITORY, "NOT_FOUND"),
+            (404, RELEASE_PAGE, "RELEASES_UNAVAILABLE"),
+        ):
+            with self.subTest(code=code, route=route):
+                self.opener.open.reset_mock()
+                url = f"https://api.gitverse.ru{route}"
+                body = {"error": {"code": error_code, "message": "raw fixture response"}}
+                error = HTTPError(url, code, "Denied", {}, io.BytesIO(json.dumps(body).encode()))
+                responses = [] if route == REPOSITORY else [io.BytesIO(b'{"full_name":"org/repo"}')]
+                self.opener.open.side_effect = [*responses, error]
+
+                with (
+                    redirect_stdout(io.StringIO()) as stdout,
+                    self.assertRaises(SystemExit) as fail,
+                ):
+                    workflow.main()
+                self.assertIn(f"HTTP {code}, {error_code}", str(fail.exception))
+                self.assertNotIn("raw fixture response", str(fail.exception))
+                self.assertNotIn("fixture-token", str(fail.exception))
+                self.assertEqual(bool(responses), "repository is accessible" in stdout.getvalue())
+                requests = [operation.args[0] for operation in self.opener.open.call_args_list]
+                self.assertEqual(len(responses) + 1, len(requests))
+                self.assertEqual(url, requests[-1].full_url)
+                self.assertTrue(all(request.get_method() == "GET" for request in requests))
 
 
 if __name__ == "__main__":

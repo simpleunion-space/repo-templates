@@ -3,14 +3,16 @@
 import hashlib
 import json
 import os
-import subprocess
+import re
 from itertools import count
 from urllib.error import HTTPError
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, unquote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
 
 RELEASE_HOSTS = ("github", "gitverse")
+GITHUB_UPLOAD_BASE = "https://uploads.github.com"
+GITVERSE_API_BASE = "https://api.gitverse.ru"
 
 
 class DownloadRedirects(HTTPRedirectHandler):
@@ -33,8 +35,9 @@ class Api:
         self.accept = accept
         self.opener = build_opener(DownloadRedirects())
 
-    def request(self, method, path, *, data=None, content_type=None, accept=None):
-        request = Request(f"{self.base}{path}", data=data, method=method)
+    def request(self, method, path, *, data=None, content_type=None, accept=None, base=None):
+        base = base or self.base
+        request = Request(f"{base}{path}", data=data, method=method)
         request.add_unredirected_header("Authorization", self.credential)
         request.add_header("Accept", accept or self.accept)
         if content_type:
@@ -43,7 +46,17 @@ class Api:
             with self.opener.open(request, timeout=120) as response:
                 return response.read()
         except HTTPError as error:
-            raise ValueError(f"{method} {self.base}{path} failed (HTTP {error.code})") from None
+            status = f"HTTP {error.code}"
+            with error:
+                if base == GITVERSE_API_BASE:
+                    try:
+                        code = json.loads(error.read(4096)).get("error", {}).get("code")
+                    except (ValueError, AttributeError):
+                        code = None
+                    if isinstance(code, str) and re.fullmatch(r"[A-Z0-9_]{1,64}", code):
+                        status += f", {code}"
+            route = urlsplit(path).path
+            raise ValueError(f"{method} {base}{route} failed ({status})") from None
 
     def json(self, method, path, payload=None):
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
@@ -79,8 +92,8 @@ def is_prerelease(tag):
     return "-" in tag.split("+", 1)[0]
 
 
-def selected_release(records, key, tag):
-    matches = [record for record in records if record[key] == tag]
+def selected_release(records, tag):
+    matches = [record for record in records if record["tag_name"] == tag]
     if len(matches) > 1:
         raise ValueError(f"Multiple releases use {tag}")
     return matches[0] if matches else None
@@ -104,9 +117,16 @@ def require_complete(missing):
         raise ValueError("Missing release assets: " + ", ".join(file.name for file in missing))
 
 
+def release_page(api, path, page=1):
+    releases = api.json("GET", f"{path}?per_page=30&page={page}")
+    if not isinstance(releases, list):
+        raise TypeError(f"GET {path} did not return a release list")
+    return releases
+
+
 def listed_releases(api, path):
     for page in count(1):
-        batch = api.json("GET", f"{path}?per_page=30&page={page}")
+        batch = release_page(api, path, page)
         yield from batch
         if len(batch) < 30:
             return
@@ -119,23 +139,40 @@ def repo_path(repository):
     return f"/repos/{component(owner)}/{component(name)}"
 
 
-def create_github_draft(repository, tag):
-    command = [
-        "gh",
-        "release",
-        "create",
-        tag,
-        "--repo",
-        repository,
-        "--verify-tag",
-        "--draft",
-        "--generate-notes",
-        "--title",
-        tag,
-    ]
-    if is_prerelease(tag):
-        command.append("--prerelease")
-    subprocess.run(command, check=True)
+def release_api(host):
+    github = host == "github"
+    repository = os.environ["GITHUB_REPOSITORY" if github else "GITVERSE_REPOSITORY"]
+    token = os.environ["GH_TOKEN" if github else "GITVERSE_API_TOKEN"].strip()
+    if not token:
+        raise ValueError("The release credential is empty")
+    base = "https://api.github.com" if github else GITVERSE_API_BASE
+    accept = (
+        "application/vnd.github+json"
+        if github
+        else "application/vnd.gitverse.object+json;version=1"
+    )
+    return Api(base, f"Bearer {token}", accept=accept), repo_path(repository)
+
+
+def check_gitverse_access():
+    """Test access with the CI credential using only the two read endpoints."""
+    api, repository = release_api("gitverse")
+    api.json("GET", repository)
+    print(f"GitVerse repository is accessible: {repository}", flush=True)
+    release_page(api, f"{repository}/releases")
+    print("GitVerse release listing is accessible", flush=True)
+
+
+def github_upload_path(release, path):
+    address = urlsplit(release["upload_url"].split("{", 1)[0])
+    if (
+        f"{address.scheme}://{address.netloc}" != GITHUB_UPLOAD_BASE
+        or unquote(address.path).casefold() != unquote(f"{path}/assets").casefold()
+        or address.query
+        or address.fragment
+    ):
+        raise ValueError("Unexpected GitHub asset upload URL for the verified release")
+    return address.path
 
 
 def gitverse_asset_path(asset, path):
@@ -147,41 +184,28 @@ def gitverse_asset_path(asset, path):
 
 def publish_draft_host(host, tag, commit, files, verify_tag):
     github = host == "github"
-    repository = os.environ["GITHUB_REPOSITORY" if github else "GITVERSE_REPOSITORY"]
-    token = os.environ["GH_TOKEN" if github else "GITVERSE_API_TOKEN"]
-    if not token.strip():
-        raise ValueError("The release credential is empty")
-    base = "https://api.github.com" if github else "https://api.gitverse.ru"
-    accept = (
-        "application/vnd.github+json"
-        if github
-        else "application/vnd.gitverse.object+json;version=1"
-    )
-    api = Api(base, f"Bearer {token}", accept=accept)
-    releases = f"{repo_path(repository)}/releases"
-    release = selected_release(listed_releases(api, releases), "tag_name", tag)
+    api, repository = release_api(host)
+    releases = f"{repository}/releases"
+    release = selected_release(listed_releases(api, releases), tag)
     if release is None:
         verify_tag()
+        draft = {
+            "tag_name": tag,
+            "target_commitish": commit,
+            "name": tag,
+            "draft": True,
+            "prerelease": is_prerelease(tag),
+        }
         if github:
-            create_github_draft(repository, tag)
-            release = selected_release(listed_releases(api, releases), "tag_name", tag)
+            draft["generate_release_notes"] = True
         else:
-            release = api.json(
-                "POST",
-                releases,
-                {
-                    "tag_name": tag,
-                    "target_commitish": commit,
-                    "name": tag,
-                    "body": f"Catalog release {tag} ({commit}).",
-                    "draft": True,
-                    "prerelease": is_prerelease(tag),
-                },
-            )
-        if not release or release["tag_name"] != tag:
-            raise ValueError(f"Cannot find the newly created release {tag}")
+            draft["body"] = f"Catalog release {tag} ({commit})."
+        release = api.json("POST", releases, draft)
+        if release["tag_name"] != tag or not release["draft"]:
+            raise ValueError(f"Unexpected draft returned for {tag}")
 
-    path = f"{releases}/{component(release['id'])}"
+    release_id = release["id"]
+    path = f"{releases}/{component(release_id)}"
 
     def digest(asset):
         checksum = asset.get("digest") or ""
@@ -202,22 +226,30 @@ def publish_draft_host(host, tag, commit, files, verify_tag):
     if not release["draft"]:
         require_complete(missing)
         return
+    upload_path = github_upload_path(release, path) if github and missing else f"{path}/assets"
     for file in missing:
         verify_tag()
+        name = names[file]
+        destination = f"{upload_path}?{urlencode({'name': name})}"
         if github:
-            subprocess.run(
-                ["gh", "release", "upload", tag, str(file), "--repo", repository], check=True
+            api.request(
+                "POST",
+                destination,
+                base=GITHUB_UPLOAD_BASE,
+                data=file.read_bytes(),
+                content_type="application/octet-stream",
             )
         else:
-            name = names[file]
-            api.upload(f"{path}/assets?{urlencode({'name': name})}", "attachment", file, name=name)
+            api.upload(destination, "attachment", file, name=name)
     release = api.json("GET", path)
-    if release["tag_name"] != tag:
+    if release["id"] != release_id or release["tag_name"] != tag:
         raise ValueError(f"Unexpected release for {tag}")
     require_complete(matching_files(files, release["assets"], digest, names=names))
     if release["draft"]:
         verify_tag()
-        api.json("PATCH", path, {"draft": False})
+        published = api.json("PATCH", path, {"draft": False})
+        if published["id"] != release_id or published["tag_name"] != tag or published["draft"]:
+            raise ValueError(f"Release {tag} was not confirmed as published")
 
 
 def publish(host, tag, commit, files, verify_tag):

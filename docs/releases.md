@@ -14,19 +14,20 @@ GitHub и GitVerse собирают релиз из коммита одного 
 | Площадка | Что нужно для выпуска |
 | --- | --- |
 | GitHub | Включите Actions. Задание запускает Make и Docker Compose, публикует файлы из черновика и создаёт provenance attestation. [Проверка attestation](../github/) |
-| GitVerse | Включите CI/CD в обычном репозитории и задайте приоритет `.gitverse/workflows/`. Добавьте секрет `REPO_RELEASE_TOKEN` со значением токена с правом **Репозитории → Запись**. Задание передаёт секрет скрипту как `GITVERSE_API_TOKEN` и использует облачный раннер `ubuntu-latest`. [Настройки CI/CD](https://gitverse.ru/docs/cicd/faq/) · [Токен для релизов](https://gitverse.ru/docs/cicd/manuals/release-action/) |
+| GitVerse | Включите CI/CD в обычном репозитории и задайте приоритет `.gitverse/workflows/`. В секрете `REPO_RELEASE_TOKEN` укажите токен пользователя с правами чтения и записи для этого репозитория. CI передаёт секрет как `GITVERSE_API_TOKEN`. [Настройки CI/CD](https://gitverse.ru/docs/cicd/faq/) · [Токен для релизов](https://gitverse.ru/docs/cicd/manuals/release-action/) |
 
 ## Порядок выпуска
 
 1. Доставьте коммит с конфигурацией релиза и нужным значением `VERSION` на GitHub и GitVerse.
-2. Из корня каталога создайте один аннотированный тег. В примере для `v1.0.1` подставьте хеш коммита вместо `COMMIT_SHA`. Отправьте этот тег в оба remote.
+2. В GitVerse откройте **CI/CD → Release** и запустите workflow вручную для ветки `master`. Задание **Check GitVerse release API access** проверит чтение репозитория и списка релизов. При ошибке возьмите из журнала маршрут, статус HTTP и код API. Проверьте права токена на этот репозиторий, если не прошёл первый запрос. Если первый запрос прошёл, а список вернул `404`, передайте диагностику в поддержку GitVerse. Отправляйте тег после успешной проверки. [Ручной запуск GitVerse](https://gitverse.ru/docs/cicd/docs/triggers/#workflow_dispatch)
+3. Из корня каталога создайте один аннотированный тег. В примере для `v1.0.2` подставьте хеш коммита вместо `COMMIT_SHA`. Отправьте этот тег в оба remote.
 
    ```shell
-   git tag -a v1.0.1 COMMIT_SHA -m "repo-template 1.0.1"
-   git push github refs/tags/v1.0.1
-   git push gitverse refs/tags/v1.0.1
+   git tag -a v1.0.2 COMMIT_SHA -m "repo-template 1.0.2"
+   git push github refs/tags/v1.0.2
+   git push gitverse refs/tags/v1.0.2
    ```
 
-3. Убедитесь на каждой площадке, что тег указывает на тот же коммит, CI прошёл и доступны оба вложения. Скачайте их в один каталог и выполните `sha256sum -c SHA256SUMS` (на GitVerse — `sha256sum -c SHA256SUMS.txt`). Значение SHA-256 должно совпасть на обеих площадках.
+4. Убедитесь на каждой площадке, что тег указывает на тот же коммит, CI прошёл и доступны оба вложения. Скачайте их в один каталог и выполните `sha256sum -c SHA256SUMS` (на GitVerse — `sha256sum -c SHA256SUMS.txt`). Значение SHA-256 должно совпасть на обеих площадках.
 
 Если загрузка оборвалась, перезапустите задание для того же тега. CI сверит существующие файлы и догрузит недостающие. При конфликте тега или контрольных сумм задание остановится. GitHub и GitVerse открывают релиз после проверки обоих вложений.
