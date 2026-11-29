@@ -7,11 +7,19 @@ labels:
     brand: Шаблоны репозиториев
     menu: Разделы документации
     languages: Язык страницы
+    theme: Тема
+    theme_system: Как в системе
+    theme_light: Светлая
+    theme_dark: Тёмная
     skip: К основному содержанию
   en:
     brand: Repository Templates
     menu: Documentation sections
     languages: Page language
+    theme: Theme
+    theme_system: System
+    theme_light: Light
+    theme_dark: Dark
     skip: Skip to content
 
 groups:
@@ -35,13 +43,7 @@ groups:
         en: {url: /tools_EN/, label: Catalog tools}
       - ru: {url: /root-coverage/, label: Покрытие тестами}
         en: {url: /root-coverage_EN/, label: Test coverage}
-  - title: {ru: Выпуски и площадки, en: Releases and hosting}
+  - title: {ru: Выпуски, en: Releases}
     pages:
       - ru: {url: /changelog/, label: История изменений}
         en: {url: /changelog_EN/, label: Changelog}
-      - ru: {url: /releases/, label: Как опубликовать выпуск}
-        en: {url: /releases_EN/, label: Publishing a release}
-      - ru: {url: /hosting/, label: Настройка площадок}
-        en: {url: /hosting_EN/, label: Hosting setup}
-      - ru: {url: /github/, label: Настройка GitHub}
-        en: {url: /github_EN/, label: GitHub setup}

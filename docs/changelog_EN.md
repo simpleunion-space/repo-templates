@@ -5,6 +5,11 @@ lang: en
 
 # Changelog
 
+## 1.0.6
+
+- Added light, dark, and system themes to the documentation site. The browser remembers your choice.
+- Moved the release, hosting, and GitHub instructions to `maintainers/`.
+
 ## 1.0.5
 
 - Added Russian and English changelogs and improved navigation on GitHub Pages and GitVerse Pages.

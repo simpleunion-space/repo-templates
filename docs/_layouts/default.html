@@ -28,7 +28,9 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
     <title>{{ page.title | escape }} · {{ labels.brand | escape }}</title>
+    <script src="{{ site_root }}assets/theme.js"></script>
     <link rel="stylesheet" href="{{ site_root }}assets/docs.css">
   </head>
   <body>
@@ -38,15 +40,25 @@
         <a class="site-brand" href="{{ site_root }}{{ navigation.home[language] | remove_first: '/' }}">
           {{ labels.brand | escape }}
         </a>
-        <nav class="languages" aria-label="{{ labels.languages | escape }}">
-          {% if language == 'ru' %}
-            <span lang="ru" aria-current="true">Русский</span>
-            <a href="{{ site_root }}{{ alternate_url | remove_first: '/' }}" lang="en" hreflang="en">English</a>
-          {% else %}
-            <a href="{{ site_root }}{{ alternate_url | remove_first: '/' }}" lang="ru" hreflang="ru">Русский</a>
-            <span lang="en" aria-current="true">English</span>
-          {% endif %}
-        </nav>
+        <div class="header-controls">
+          <nav class="languages" aria-label="{{ labels.languages | escape }}">
+            {% if language == 'ru' %}
+              <span lang="ru" aria-current="true">Русский</span>
+              <a href="{{ site_root }}{{ alternate_url | remove_first: '/' }}" lang="en" hreflang="en">English</a>
+            {% else %}
+              <a href="{{ site_root }}{{ alternate_url | remove_first: '/' }}" lang="ru" hreflang="ru">Русский</a>
+              <span lang="en" aria-current="true">English</span>
+            {% endif %}
+          </nav>
+          <label class="theme-control" hidden>
+            {{ labels.theme | escape }}
+            <select id="site-theme">
+              <option value="system">{{ labels.theme_system | escape }}</option>
+              <option value="light">{{ labels.theme_light | escape }}</option>
+              <option value="dark">{{ labels.theme_dark | escape }}</option>
+            </select>
+          </label>
+        </div>
       </div>
     </header>
     <div class="site-shell">

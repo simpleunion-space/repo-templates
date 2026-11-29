@@ -48,6 +48,7 @@ repo-template/
 ├── .gitignore, .dockerignore, .editorconfig, .gitattributes, .yamllint  # настройки Git, Docker, редактора и YAML
 ├── .github/{workflows/,ISSUE_TEMPLATE/,PULL_REQUEST_TEMPLATE.md}  # публикация релизов, формы Issue и PR
 ├── docs/  # архитектура, инструкции и конфигурация Jekyll
+├── maintainers/  # выпуск каталога и настройка площадок
 ├── make/{Makefile,common.mk}  # цели каталога и общая обвязка
 ├── src/<profile>-tmpl/  # исходники описанных ниже профилей
 ├── tests/  # регрессии генерации, обновления, сборки и профилей

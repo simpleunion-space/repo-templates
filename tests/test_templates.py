@@ -399,10 +399,6 @@ class TemplateCatalogTests(unittest.TestCase):
             "architecture_EN.md",
             "index.md",
             "index_EN.md",
-            "github.md",
-            "github_EN.md",
-            "releases.md",
-            "releases_EN.md",
             "template-adoption.md",
             "template-adoption_EN.md",
             "root-coverage.md",
@@ -411,6 +407,12 @@ class TemplateCatalogTests(unittest.TestCase):
             "_layouts/default.html",
         ):
             self.assertTrue((ROOT / "docs" / name).is_file(), name)
+        for readme, suffix in (("README.md", ""), ("README_EN.md", "_EN")):
+            content = (ROOT / readme).read_text(encoding="utf-8")
+            for name in ("github", "hosting", "releases"):
+                guide = f"maintainers/{name}{suffix}.md"
+                self.assertTrue((ROOT / guide).is_file(), guide)
+                self.assertIn(f"]({guide})", content)
         for directory in REQUIRED_DIRECTORY_PATHS + (
             "docs",
             "tools/scripts",
@@ -618,7 +620,8 @@ class TemplateCatalogTests(unittest.TestCase):
         for readme in readmes:
             self.assertIn(f"({merge_template})", readme)
         for name in ("hosting.md", "hosting_EN.md"):
-            self.assertIn(f"`{merge_template}`", (ROOT / "docs" / name).read_text(encoding="utf-8"))
+            content = (ROOT / "maintainers" / name).read_text(encoding="utf-8")
+            self.assertIn(f"`{merge_template}`", content)
 
     def test_gitverse_tag_push_and_manual_release_use_a_separate_source_checkout(self) -> None:
         verse = yaml.load(
@@ -779,7 +782,7 @@ class TemplateCatalogTests(unittest.TestCase):
         ):
             self.assertFalse(unwanted.exists(), unwanted)
 
-        for document in (ROOT / "docs" / "github.md", ROOT / "docs" / "github_EN.md"):
+        for document in (ROOT / "maintainers" / "github.md", ROOT / "maintainers" / "github_EN.md"):
             content = document.read_text(encoding="utf-8")
             for required_text in (
                 "Deploy from a branch",
@@ -832,12 +835,14 @@ class TemplateCatalogTests(unittest.TestCase):
             for route in routes:
                 self.assertIn(f'href="{route}"', content)
 
+        version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
         for suffix, language in (("", "ru"), ("_EN", "en")):
             changelog = ROOT / f"CHANGELOG{suffix}.md"
             page = ROOT / "docs" / f"changelog{suffix}.md"
             _, header, body = page.read_text(encoding="utf-8").split("---\n", 2)
             self.assertEqual(language, yaml.safe_load(header)["lang"])
             self.assertEqual(changelog.read_text(encoding="utf-8").strip(), body.strip())
+            self.assertEqual(f"## {version}", re.search(r"^## .+$", body, re.MULTILINE)[0])
 
     def test_profile_manifests_form_an_acyclic_graph(self) -> None:
         base = json.loads(

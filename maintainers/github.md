@@ -1,8 +1,3 @@
----
-title: "GitHub: публикация каталога"
-lang: ru
----
-
 # GitHub: публикация каталога
 
 GitHub-конфигурация относится только к корню `repo-template`. Генераторы не копируют `.github` в создаваемые репозитории.
@@ -23,7 +18,7 @@ Push аннотированного SemVer-тега `vX.Y.Z`, включая pre
 gh attestation verify repo-templates-vX.Y.Z.tar.gz --repo simpleunion-space/repo-templates --signer-workflow simpleunion-space/repo-templates/.github/workflows/release.yaml
 ```
 
-Повторный запуск догружает недостающие файлы в черновик или сверяет уже опубликованные файлы. [Выпуски каталога](../releases/)
+Повторный запуск догружает недостающие файлы в черновик или сверяет уже опубликованные файлы. [Выпуски каталога](releases.md)
 
 ## Pull request
 

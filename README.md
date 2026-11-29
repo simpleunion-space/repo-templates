@@ -70,15 +70,15 @@
 
 ## Площадки
 
-Документация из `docs/` публикуется средствами GitHub Pages и GitVerse Pages. [Настройка площадок](docs/hosting.md)
+Документация из `docs/` публикуется средствами GitHub Pages и GitVerse Pages. [Настройка площадок](maintainers/hosting.md)
 
 На GitVerse и GitFlic откройте нужный Markdown-шаблон и скопируйте его в описание.
 
 [Фича](docs/issue-templates/Feature.md) · [Баг](docs/issue-templates/Bug.md) · [Запрос на слияние](.github/PULL_REQUEST_TEMPLATE.md)
 
-На GitHub выберите **Feature request** или **Bug report** при создании Issue. Для Pull Request подставляется двуязычный чеклист. [Формы GitHub](docs/github.md)
+На GitHub выберите **Feature request** или **Bug report** при создании Issue. Для Pull Request подставляется двуязычный чеклист. [Формы GitHub](maintainers/github.md)
 
-Отправка одного аннотированного SemVer-тега `vX.Y.Z` на GitHub и GitVerse запускает сборку и публикацию релиза на обеих площадках. [Инструкция выпуска](docs/releases.md)
+Отправка одного аннотированного SemVer-тега `vX.Y.Z` на GitHub и GitVerse запускает сборку и публикацию релиза на обеих площадках. [Инструкция выпуска](maintainers/releases.md)
 
 Профиль `roadmap` содержит проверки структуры и локальных ссылок; см. `src/roadmap-tmpl/AGENTS.md`.
 

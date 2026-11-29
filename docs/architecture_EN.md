@@ -48,6 +48,7 @@ repo-template/
 ├── .gitignore, .dockerignore, .editorconfig, .gitattributes, .yamllint  # Git, Docker, editor, and YAML settings
 ├── .github/{workflows/,ISSUE_TEMPLATE/,PULL_REQUEST_TEMPLATE.md}  # releases, issue forms, and PR template
 ├── docs/  # architecture, guides, and Jekyll configuration
+├── maintainers/  # catalog releases and hosting setup
 ├── make/{Makefile,common.mk}  # catalog targets and common task definitions
 ├── src/<profile>-tmpl/  # source files for the profiles below
 ├── tests/  # generation, update, build, and profile regression tests

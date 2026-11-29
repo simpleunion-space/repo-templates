@@ -70,15 +70,15 @@ See AGENTS_EN.md for agent operating rules.
 
 ## Hosting platforms
 
-GitHub Pages and GitVerse Pages publish the documentation from `docs/`. [Hosting setup](docs/hosting_EN.md)
+GitHub Pages and GitVerse Pages publish the documentation from `docs/`. [Hosting setup](maintainers/hosting_EN.md)
 
 On GitVerse and GitFlic, open the Markdown template and copy it into the description.
 
 [Feature](docs/issue-templates/Feature.md) · [Bug](docs/issue-templates/Bug.md) · [Merge request](.github/PULL_REQUEST_TEMPLATE.md)
 
-On GitHub, select **Feature request** or **Bug report** when opening an issue. Pull requests use the bilingual checklist. [GitHub forms](docs/github_EN.md)
+On GitHub, select **Feature request** or **Bug report** when opening an issue. Pull requests use the bilingual checklist. [GitHub forms](maintainers/github_EN.md)
 
-Push one annotated SemVer `vX.Y.Z` tag to GitHub and GitVerse to trigger a release build and publication on both platforms. [Release instructions](docs/releases_EN.md)
+Push one annotated SemVer `vX.Y.Z` tag to GitHub and GitVerse to trigger a release build and publication on both platforms. [Release instructions](maintainers/releases_EN.md)
 
 The shared Make targets are `help`, `verify`, `build`, `tests`, `up`, and `down`. `build` uses the profile's build Compose file or `BUILD_COMPOSE_FILE`. A build only applies when that file exists. `CONFIG=Release` selects Release instead of Debug. `up/down` call Compose directly for `local` by default, and `ENV=local_docker` selects a rebuild on startup. Catalog-only targets are `generate`, `update-plan`, `update-apply`, and `update-recover`.
 

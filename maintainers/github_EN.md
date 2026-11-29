@@ -1,8 +1,3 @@
----
-title: "GitHub: catalog publication"
-lang: en
----
-
 # GitHub: catalog publication
 
 The GitHub configuration belongs only to the `repo-template` root. Generators do not copy `.github` into repositories they create.
@@ -23,7 +18,7 @@ Pushing an annotated SemVer `vX.Y.Z` tag, including prerelease and build metadat
 gh attestation verify repo-templates-vX.Y.Z.tar.gz --repo simpleunion-space/repo-templates --signer-workflow simpleunion-space/repo-templates/.github/workflows/release.yaml
 ```
 
-A rerun uploads missing files to the draft or verifies the published files. [Catalog releases](../releases_EN/)
+A rerun uploads missing files to the draft or verifies the published files. [Catalog releases](releases_EN.md)
 
 ## Pull request
 

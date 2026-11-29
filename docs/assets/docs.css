@@ -1,18 +1,22 @@
 :root {
-  color-scheme: light;
-  --page: #f3f5f9;
-  --surface: #fff;
-  --ink: #182338;
-  --muted: #475569;
-  --rule: #d6deeb;
-  --accent: #234eb7;
-  --accent-soft: #eaf0ff;
-  --code: #eef2f8;
+  color-scheme: light dark;
+  --page: light-dark(#f3f5f9, #101723);
+  --surface: light-dark(#fff, #182231);
+  --ink: light-dark(#182338, #e5ecf6);
+  --muted: light-dark(#475569, #aebdd1);
+  --rule: light-dark(#d6deeb, #384861);
+  --control-rule: light-dark(#72839e, #7d91ad);
+  --accent: light-dark(#234eb7, #adc8ff);
+  --accent-soft: light-dark(#eaf0ff, #253857);
+  --code: light-dark(#eef2f8, #111a29);
   --width: 73rem;
   font: 100%/1.6 system-ui, sans-serif;
   color: var(--ink);
   background: var(--page);
 }
+
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
 
 * { box-sizing: border-box; }
 body { margin: 0; }
@@ -62,6 +66,13 @@ a:hover { text-decoration-thickness: 2px; }
 
 .site-brand:hover { text-decoration: underline; }
 
+.header-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem 1rem;
+}
+
 .languages {
   display: flex;
   align-items: center;
@@ -79,6 +90,22 @@ a:hover { text-decoration-thickness: 2px; }
   background: var(--accent-soft);
   color: var(--ink);
   font-weight: 650;
+}
+
+.theme-control:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  font-size: .875rem;
+}
+
+.theme-control select {
+  padding: .35rem .5rem;
+  border: 1px solid var(--control-rule);
+  border-radius: .4rem;
+  background-color: var(--surface);
+  color: var(--ink);
+  font: inherit;
 }
 
 .site-shell {

@@ -127,10 +127,14 @@ class CatalogBuildTests(unittest.TestCase):
                     site = Path(temporary) / (baseurl.strip("/") or "root")
                     result = self.run_jekyll(site, baseurl)
                     self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                    for name in ("releases", "hosting", "github"):
+                        for suffix in ("", "_EN"):
+                            route = f"{name}{suffix}"
+                            self.assertFalse((site / route).exists(), route)
+                            self.assertFalse((site / f"{route}.md").exists(), route)
                     for russian, english in (
                         ("", "index_EN/"),
                         ("architecture/", "architecture_EN/"),
-                        ("hosting/", "hosting_EN/"),
                         ("changelog/", "changelog_EN/"),
                     ):
                         for page, language, alternate, alternate_lang in (
@@ -140,6 +144,9 @@ class CatalogBuildTests(unittest.TestCase):
                             html = (site / page / "index.html").read_text(encoding="utf-8")
                             self.assertIn(f'<html lang="{language}">', html)
                             self.assertIn(f'<span lang="{language}" aria-current="true">', html)
+                            self.assertIn('<select id="site-theme">', html)
+                            for option in ("system", "light", "dark"):
+                                self.assertIn(f'<option value="{option}">', html)
                             links = re.findall(rf'<a href="([^"]+)" lang="{alternate_lang}" ', html)
                             origin = f"https://pages.example.test{baseurl}/{page}"
                             self.assertEqual(
@@ -151,17 +158,19 @@ class CatalogBuildTests(unittest.TestCase):
                     for page in site.rglob("*.html"):
                         page_path = page.relative_to(site).as_posix()
                         origin = f"https://pages.example.test{baseurl}/{page_path}"
-                        for href in re.findall(r'href="([^"]+)"', page.read_text(encoding="utf-8")):
-                            url = urlsplit(urljoin(origin, href))
+                        for link in re.findall(
+                            r'(?:href|src)="([^"]+)"', page.read_text(encoding="utf-8")
+                        ):
+                            url = urlsplit(urljoin(origin, link))
                             if url.netloc != "pages.example.test":
                                 continue
-                            self.assertTrue(url.path.startswith(f"{baseurl}/"), (page_path, href))
+                            self.assertTrue(url.path.startswith(f"{baseurl}/"), (page_path, link))
                             local_path = url.path.removeprefix(f"{baseurl}/")
-                            self.assertNotEqual(".md", Path(local_path).suffix, (page_path, href))
+                            self.assertNotEqual(".md", Path(local_path).suffix, (page_path, link))
                             target = site / local_path
                             if url.path.endswith("/"):
                                 target /= "index.html"
-                            self.assertTrue(target.is_file(), (page_path, href, target))
+                            self.assertTrue(target.is_file(), (page_path, link, target))
 
     @unittest.skipIf(os.name == "nt", "the executable Python Jekyll fixture uses a POSIX shebang")
     def test_build_script_isolates_outputs_and_rejects_invalid_path(self) -> None:
