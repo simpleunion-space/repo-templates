@@ -19,7 +19,15 @@ The checksum file is named `SHA256SUMS` on GitHub and `SHA256SUMS.txt` on GitVer
 ## Release procedure
 
 1. Deliver the commit containing the release configuration and the matching `VERSION` to GitHub and GitVerse.
-2. From the catalog root, create one annotated tag. Replace `X.Y.Z` with the version in `VERSION` and `COMMIT_SHA` with the full commit hash. Push that tag to both remotes.
+2. Check the version in the commit you intend to tag. Replace `COMMIT_SHA` with its full hash.
+
+   ```shell
+   git show COMMIT_SHA:VERSION
+   ```
+
+   Create the tag only when the committed version matches the intended release version. For `v1.0.4`, expect `1.0.4`.
+
+3. Create one annotated tag. Replace `X.Y.Z` with the verified version and `COMMIT_SHA` with the same full hash. Push that tag to both remotes.
 
    ```shell
    git tag -a vX.Y.Z COMMIT_SHA -m "repo-template X.Y.Z"
@@ -27,7 +35,7 @@ The checksum file is named `SHA256SUMS` on GitHub and `SHA256SUMS.txt` on GitVer
    git push gitverse refs/tags/vX.Y.Z
    ```
 
-3. On each platform, confirm the tag points to the same commit, CI passed, and both assets are available. Download the assets to the same directory and run `sha256sum -c SHA256SUMS` (use `sha256sum -c SHA256SUMS.txt` on GitVerse). The SHA-256 value must agree across both platforms.
+4. On each platform, confirm the tag points to the same commit, CI passed, and both assets are available. Download the assets to the same directory and run `sha256sum -c SHA256SUMS` (use `sha256sum -c SHA256SUMS.txt` on GitVerse). The SHA-256 value must agree across both platforms.
 
 If an upload is interrupted, retry the job for the same tag. CI checks existing files and uploads missing ones. A conflicting tag or checksum stops the job. GitHub and GitVerse publish the draft after verifying both assets.
 
