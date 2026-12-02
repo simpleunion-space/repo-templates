@@ -1,6 +1,3 @@
-using NUnit.Framework;
-using {{PRJ_NAME}}.Runtime;
-
 namespace {{PRJ_NAME}}.Tests
 {
     /// <summary>
@@ -11,10 +8,12 @@ namespace {{PRJ_NAME}}.Tests
         /// <summary>
         /// Checks the initial project marker.
         /// </summary>
-        [Test]
+        [global::NUnit.Framework.Test]
         public void ProjectNameIsConfigured()
         {
-            Assert.That(TemplateMarker.ProjectName, Is.EqualTo("{{PRJ_NAME}}"));
+            global::NUnit.Framework.Assert.That(
+                global::{{PRJ_NAME}}.Runtime.TemplateMarker.ProjectName,
+                global::NUnit.Framework.Is.EqualTo("{{PRJ_NAME}}"));
         }
     }
 }

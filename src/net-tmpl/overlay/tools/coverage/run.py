@@ -3,7 +3,6 @@ import argparse
 import fnmatch
 import glob
 import json
-import hashlib
 import os
 from pathlib import Path
 import re
@@ -39,15 +38,13 @@ def source_files(root, patterns):
     return sorted(found)
 
 
-def module_fingerprints(project):
+def module_contents(directory):
     result = {}
-    directory = project.parent / "bin" / "Debug"
     for dll in directory.rglob("*.dll"):
         pdb = dll.with_suffix(".pdb")
         if not pdb.is_file():
             continue
-        digest = (hashlib.sha256(dll.read_bytes()).hexdigest(), hashlib.sha256(pdb.read_bytes()).hexdigest())
-        result.setdefault(dll.stem, set()).add(digest)
+        result.setdefault(dll.stem, set()).add((dll.read_bytes(), pdb.read_bytes()))
     return result
 
 
@@ -61,7 +58,12 @@ def assert_test_results(directory, allowed_skips=()):
     if len({path.read_bytes() for path in reports}) != 1:
         raise ValueError(f"distinct reports for one test project: {directory}")
     tree = ET.parse(results[0])
-    counters = [node for node in tree.iter() if node.tag.rsplit("}", 1)[-1] == "Counters"]
+    summaries = [node for node in tree.iter() if node.tag.rsplit("}", 1)[-1] == "ResultSummary"]
+    if len(summaries) != 1 or summaries[0].get("outcome", "").casefold() not in {
+        "", "completed", "passed",
+    }:
+        raise ValueError(f"unsuccessful test run summary: {results[0]}")
+    counters = [node for node in summaries[0] if node.tag.rsplit("}", 1)[-1] == "Counters"]
     if len(counters) != 1 or int(counters[0].get("total", "0")) <= 0:
         raise ValueError(f"no executed tests: {results[0]}")
     total = int(counters[0].get("total", "0"))
@@ -74,17 +76,27 @@ def assert_test_results(directory, allowed_skips=()):
         raise ValueError(
             f"incomplete test results: {results[0]} has {len(test_results)} results, expected {total}"
         )
+    skip_outcomes = {"notexecuted", "skipped", "ignored"}
+    outcomes = [node.get("outcome", "").casefold() for node in test_results]
+    if invalid := set(outcomes) - {"passed", *skip_outcomes}:
+        raise ValueError(f"unsuccessful test outcomes in {results[0]}: {sorted(invalid)}")
+    passed = outcomes.count("passed")
+    if not passed or int(counters[0].get("passed", str(passed))) != passed:
+        raise ValueError(f"no consistent evidence of passing tests: {results[0]}")
+    for key in ("failed", "error", "timeout", "aborted"):
+        if int(counters[0].get(key, "0")):
+            raise ValueError(f"unsuccessful test counters: {results[0]}")
     skipped = [
         node.get("testName", "")
-        for node in test_results
-        if node.get("outcome", "").lower() in {"notexecuted", "skipped", "ignored"}
+        for node, outcome in zip(test_results, outcomes, strict=True)
+        if outcome in skip_outcomes
     ]
     if any(not name for name in skipped):
         raise ValueError(f"skipped-test inventory is incomplete: {results[0]}")
     # Test platforms disagree on the summary `notExecuted` field: some report
     # skipped cases there, while others emit notExecuted=0 and count only actual
     # executions. The per-test TRX inventory is authoritative for skips.
-    if not_executed > total or executed not in {total, total - len(skipped)}:
+    if not_executed not in {0, len(skipped)} or executed not in {total, passed}:
         raise ValueError(
             f"inconsistent test counters in {results[0]}: total={total}, "
             f"executed={executed}, notExecuted={not_executed}, skipped={len(skipped)}"
@@ -104,12 +116,17 @@ def assert_test_results(directory, allowed_skips=()):
     return reports[0]
 
 
-def discover_test_projects(root):
-    """Select actual VSTest projects, excluding console/helper projects under tests/."""
+def discover_test_projects(root, solution_projects):
+    """Identify the VSTest projects that the solution actually builds."""
+    declared = {root / project for project in solution_projects if project.parts[0] == "tests"}
+    project_types = {".csproj", ".fsproj", ".vbproj"}
     projects = []
     for project in sorted(
-        path for path in (root / "tests").rglob("*.csproj")
-        if not ({"obj", "bin"} & set(path.relative_to(root).parts))
+        declared | {
+            path for path in (root / "tests").rglob("*.*proj")
+            if path.suffix.casefold() in project_types and path.is_file()
+            and not ({"obj", "bin"} & set(path.relative_to(root).parts))
+        }
     ):
         try:
             tree = ET.parse(project)
@@ -130,6 +147,11 @@ def discover_test_projects(root):
                 if package and package.strip().lower() == "microsoft.net.test.sdk":
                     is_test = True
         if is_test:
+            relative = project.relative_to(root).as_posix()
+            if project not in declared:
+                raise ValueError(f"Test project is missing from the solution: {relative}")
+            if project.suffix.casefold() != ".csproj":
+                raise ValueError(f"Unsupported test project for C# coverage: {relative}")
             projects.append(project)
     return projects
 
@@ -198,21 +220,26 @@ def configured_cli_projects(root, policy):
     return [(project, configured[project.relative_to(root).as_posix()]) for project in projects]
 
 
-def collect_cli_smoke(root, run_dir, identities, projects):
+def collect_cli_smoke(root, run_dir, identities, projects, outputs=None):
     smoke = root / "tools/coverage/cli_smoke.py"
     if projects and not smoke.is_file():
         raise ValueError("required CLI smoke collector is missing")
+    outputs = outputs or {}
     return [
-        collect_cli_project(root, run_dir / f"smoke-cli-{index}", identities, smoke, project, expected)
+        collect_cli_project(
+            root, run_dir / f"smoke-cli-{index}", identities, smoke, project, expected,
+            outputs.get(project) or project.parent / "bin" / "Debug",
+        )
         for index, (project, expected) in enumerate(projects)
     ]
 
 
-def collect_cli_project(root, stage, identities, smoke, project, expected):
-    before = module_fingerprints(project)
+def collect_cli_project(root, stage, identities, smoke, project, expected, output):
+    before = module_contents(output)
     stage.mkdir()
     env = os.environ.copy()
     env["TEMPLATE_CLI_STAGE"] = str(stage)
+    env["TEMPLATE_CLI_OUTPUT"] = str(output)
     subprocess.run(
         [sys.executable, str(smoke), "--project", project.relative_to(root).as_posix(),
          "--expected", expected], cwd=root, env=env, check=True,
@@ -221,7 +248,7 @@ def collect_cli_project(root, stage, identities, smoke, project, expected):
     report = stage / "coverage.opencover.xml"
     if (receipt.get("project") != project.relative_to(root).as_posix()
             or receipt.get("module") != project.stem or receipt.get("expected") != expected
-            or receipt.get("report_sha256") != hashlib.sha256(report.read_bytes()).hexdigest()
+            or report.read_bytes() != (stage / "verified.opencover.xml").read_bytes()
             or expected not in (stage / "stdout.log").read_text(encoding="utf-8").splitlines()):
         raise ValueError("CLI smoke receipt, output or coverage report is inconsistent")
     target = stage / "runtime" / (project.stem + ".dll")
@@ -229,44 +256,70 @@ def collect_cli_project(root, stage, identities, smoke, project, expected):
     if (marker.get("assembly") != str(target) or marker.get("pid") != receipt.get("target_pid")
             or not isinstance(marker.get("pid"), int) or marker["pid"] <= 1):
         raise ValueError("CLI smoke process marker is inconsistent")
-    built = list((project.parent / "bin" / "Debug").rglob(project.stem + ".dll"))
+    built = list(output.rglob(project.stem + ".dll"))
     if len(built) != 1:
         raise ValueError("CLI build output is ambiguous")
-    for suffix, field in ((".runtimeconfig.json", "runtimeconfig_sha256"), (".deps.json", "deps_sha256")):
-        expected_hash = receipt.get(field)
-        for path in (built[0].with_suffix(suffix), target.with_suffix(suffix)):
-            if hashlib.sha256(path.read_bytes()).hexdigest() != expected_hash:
-                raise ValueError("CLI smoke runtime configuration does not match the build")
-    after = module_fingerprints(project)
+    for suffix in (".runtimeconfig.json", ".deps.json"):
+        if built[0].with_suffix(suffix).read_bytes() != target.with_suffix(suffix).read_bytes():
+            raise ValueError("CLI smoke runtime configuration does not match the build")
+    after = module_contents(output)
     modules = receipt.get("modules")
     names = [item.findtext("ModuleName") for item in ET.parse(report).getroot().findall("./Modules/Module")]
-    if not isinstance(modules, dict) or set(modules) != set(names) or project.stem not in modules:
+    if modules != names or project.stem not in names:
         raise ValueError("CLI smoke module evidence is incomplete")
     for name in names:
-        if (len(before.get(name, set())) != 1 or before.get(name) != after.get(name)
-                or tuple(modules[name]) != next(iter(before[name]))):
+        if len(before.get(name, set())) != 1 or before[name] != after.get(name):
+            raise ValueError(f"CLI smoke DLL/PDB does not match test build: {name}")
+        runtime_module = (target.parent / f"{name}.dll", target.parent / f"{name}.pdb")
+        if tuple(path.read_bytes() for path in runtime_module) not in before[name]:
             raise ValueError(f"CLI smoke DLL/PDB does not match test build: {name}")
         identities[(str(report), name)] = next(iter(before[name]))
     return report
 
 
-def main(solution=None):
+def main(solution):
+    sys.path.append(str(Path(__file__).resolve().parents[1] / "scripts"))
+    from dotnet_solution import project_output, solution_configurations, solution_projects
+
     root = Path.cwd().resolve()
+    configuration = os.environ.get("CONFIG", "Debug")
+    if configuration not in {"Debug", "Release"}:
+        raise ValueError(f"Unsupported build configuration: {configuration}")
     policy = json.loads((root / "tools/coverage/policy.json").read_text(encoding="utf-8"))
     if not isinstance(policy, dict) or set(policy) - {
         "include", "exclude", "line_min", "branch_min", "allow_skipped_tests", "cli_smoke"
     }:
         raise ValueError("invalid coverage policy")
     cli = configured_cli_projects(root, policy)
-    if solution:
-        if not discover_test_projects(root):
-            if cli or source_files(root, ["src/**/*.cs"]):
-                raise ValueError(".NET sources exist but no test projects were selected.")
-            print("Coverage N/A: the .NET foundation has no .NET sources.")
-            return
-        subprocess.run(["dotnet", "restore", solution], check=True)
-        subprocess.run(["dotnet", "format", solution, "--verify-no-changes", "--no-restore"], check=True)
-        subprocess.run(["dotnet", "build", solution, "--no-restore"], check=True)
+    solution_members = solution_projects(solution)
+    projects = discover_test_projects(root, solution_members)
+    if not projects:
+        if solution_members or source_files(root, ["src/**/*.cs"]):
+            raise ValueError(".NET sources exist but no test projects were selected.")
+        print("Coverage N/A: the .NET foundation has no .NET sources.")
+        return 77
+    declared = {root / project for project in solution_members}
+    absent = [project.relative_to(root) for project, _ in cli if project not in declared]
+    if absent:
+        paths = ", ".join(path.as_posix() for path in absent)
+        raise ValueError(f"CLI smoke projects are missing from the solution: {paths}")
+    selected = {
+        root / path: settings
+        for path, settings in solution_configurations(solution, solution_members, configuration).items()
+    }
+    if not selected:
+        print(f"Coverage N/A: the solution selects no .NET projects in {configuration}.")
+        return 77
+    active_tests = [project for project in projects if project in selected]
+    if not active_tests:
+        raise ValueError(f"No test projects are enabled in the {configuration} solution configuration.")
+    cli = [(project, expected) for project, expected in cli if project in selected]
+    subprocess.run(["dotnet", "restore", solution, f"-p:Configuration={configuration}"], check=True)
+    subprocess.run(["dotnet", "format", solution, "--verify-no-changes", "--no-restore"], check=True)
+    subprocess.run(
+        ["dotnet", "build", solution, "--no-restore", "--configuration", configuration],
+        check=True,
+    )
     includes = policy.get("include")
     if (
         not isinstance(includes, list)
@@ -283,8 +336,7 @@ def main(solution=None):
     inventory(root, policy)
     excluded = {path_in_root(root, entry["path"]) for entry in policy.get("exclude", [])}
     sources = source_files(root, includes)
-    projects = discover_test_projects(root)
-    if not sources or not projects:
+    if not sources:
         raise ValueError("coverage requires sources and test projects")
     project_names = {project.relative_to(root).as_posix() for project in projects}
     allow_skips = {}
@@ -316,11 +368,14 @@ def main(solution=None):
     settings.write_text(SETTINGS, encoding="utf-8")
     reports = []
     identities = {}
-    for index, project in enumerate(projects):
+    for index, project in enumerate(active_tests):
         output = run_dir / f"test-{index}"
         output.mkdir()
-        before = module_fingerprints(project)
+        project_configuration, platform = selected[project]
+        binaries = project_output(project, project_configuration, platform)
+        before = module_contents(binaries)
         command = ["dotnet", "test", str(project), "--no-build", "--no-restore", "--collect", "XPlat Code Coverage",
+                   "--configuration", project_configuration, f"-p:Platform={platform}",
                    "--settings", str(settings), "--results-directory", str(output), "--logger", "trx"]
         print("+", " ".join(command), flush=True)
         subprocess.run(command, check=True)
@@ -328,14 +383,15 @@ def main(solution=None):
             output,
             allow_skips.get(project.relative_to(root).as_posix(), ()),
         )
-        after = module_fingerprints(project)
+        after = module_contents(binaries)
         module_names = [item.findtext("ModuleName") for item in ET.parse(report).getroot().findall("./Modules/Module")]
         for name in module_names:
             if not name or len(before.get(name, set())) != 1 or before.get(name) != after.get(name):
                 raise ValueError(f"cannot establish stable DLL/PDB identity for {name} in {project}")
             identities[(str(report), name)] = next(iter(before[name]))
         reports.append(report)
-    reports.extend(collect_cli_smoke(root, run_dir, identities, cli))
+    cli_outputs = {project: project_output(project, *selected[project]) for project, _ in cli}
+    reports.extend(collect_cli_smoke(root, run_dir, identities, cli, cli_outputs))
     merged = run_dir / "merged.cobertura.xml"
     merge_reports(reports, sources, merged, identities)
     if excluded:
@@ -359,9 +415,9 @@ def main(solution=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--solution", help="Restore, format and build this solution before collecting coverage")
+    parser.add_argument("--solution", required=True, help="Restore, format and build this solution before collecting coverage")
     try:
-        main(parser.parse_args().solution)
+        sys.exit(main(parser.parse_args().solution))
     except (GateError, OSError, ValueError, ET.ParseError, subprocess.CalledProcessError) as exc:
         print(f"coverage collection failed: {exc}", file=sys.stderr)
         sys.exit(1)

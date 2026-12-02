@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -36,6 +37,27 @@ class NamedPythonTests(unittest.TestCase):
                         ROOT, profiles, name, repository, DEFAULT_VERSIONS
                     )
                     self.assert_imports_pass_ruff(repository)
+                    library = repository / "src/library/pyproject.toml"
+                    version = (
+                        tomllib.loads(library.read_text(encoding="utf-8"))["project"]["version"]
+                        if library.exists()
+                        else None
+                    )
+                    for project in (repository / "src").glob("*/pyproject.toml"):
+                        if project.parent.name == "library":
+                            continue
+                        metadata = tomllib.loads(project.read_text(encoding="utf-8"))["project"]
+                        self.assertEqual(
+                            "python-library" in profiles,
+                            any(
+                                value.startswith(f"{name.lower()}-library")
+                                for value in metadata["dependencies"]
+                            ),
+                        )
+                        if version:
+                            self.assertIn(
+                                f"{name.lower()}-library=={version}", metadata["dependencies"]
+                            )
 
     def test_all_python_profiles_can_repeat(self):
         components = [
@@ -96,6 +118,12 @@ class NamedPythonTests(unittest.TestCase):
                     [("python-apiapp", "One_A"), ("python-apiapp", "One__A")],
                     target,
                 )
+            with self.assertRaisesRegex(ValueError, "Python distribution name collision"):
+                named.generate(
+                    "Demo",
+                    [("python-cliapp", "Console"), ("python-cliapp", "Console_")],
+                    target,
+                )
             self.assertFalse(target.exists())
 
     def test_runtime_dockerfile_without_a_library(self):
@@ -119,3 +147,22 @@ class NamedPythonTests(unittest.TestCase):
             self.assertIn("install_runtime.py", content)
             self.assertIn('"src/apiapp"', content)
             self.assertIn('"src/library"', content)
+            self.assertIn('"demo_library_api"', content)
+            self.assertIn("COPY src/library /workspace/src/library", content)
+            self.assertIn("COPY src/apiapp /workspace/src/apiapp", content)
+            self.assertNotIn("COPY src /workspace/src", content)
+            self.assertIn(
+                "from demo_apiapp_library import project_name",
+                (target / "src/library/src/demo_library_api/urls.py").read_text(encoding="utf-8"),
+            )
+            application = tomllib.loads(
+                (target / "src/library/pyproject.toml").read_text(encoding="utf-8")
+            )["project"]
+            library = tomllib.loads(
+                (target / "src/apiapp/pyproject.toml").read_text(encoding="utf-8")
+            )["project"]
+            self.assertIn(f"{library['name']}=={library['version']}", application["dependencies"])
+            self.assertIn(
+                "`src/library`",
+                (target / "docs/profiles/python-apiapp.md").read_text(encoding="utf-8"),
+            )

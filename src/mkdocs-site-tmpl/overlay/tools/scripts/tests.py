@@ -1,10 +1,12 @@
-"""Build MkDocs in an isolated directory and test its navigation and public URLs."""
+"""Build MkDocs in isolation and check its navigation and public URLs with unittest."""
 
 import os
 import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+from run_unit_tests import run_project_tests
 
 if __name__ == "__main__":
     Path(".tmp").mkdir(exist_ok=True)
@@ -14,19 +16,5 @@ if __name__ == "__main__":
             [sys.executable, "-m", "mkdocs", "build", "--strict", "--site-dir", str(site)],
             check=True,
         )
-        raise SystemExit(
-            subprocess.run(
-                [
-                    sys.executable,
-                    "-m",
-                    "unittest",
-                    "discover",
-                    "--start-directory",
-                    "tests",
-                    "--pattern",
-                    "test_*.py",
-                ],
-                env={**os.environ, "TEMPLATE_MKDOCS_TEST_SITE": str(site)},
-                check=False,
-            ).returncode
-        )
+        if not run_project_tests(env={**os.environ, "TEMPLATE_MKDOCS_TEST_SITE": str(site)}):
+            raise SystemExit("No MkDocs site tests found under tests.")

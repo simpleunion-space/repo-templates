@@ -8,7 +8,13 @@ import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
-from pathlib import Path
+from contextlib import chdir
+from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from tools.generators.generate_repository import build_tree
+from tools.generators.manifest import DEFAULT_VERSIONS
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRATCH = ROOT / ".tmp" / "coverage-unit-tests"
@@ -25,6 +31,13 @@ net_runner = importlib.util.module_from_spec(runner_spec)
 runner_spec.loader.exec_module(net_runner)
 
 
+def load_script(name, path):
+    spec = importlib.util.spec_from_file_location(name, ROOT / path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 class CoverageIntegrationTests(unittest.TestCase):
     def setUp(self):
         SCRATCH.mkdir(parents=True, exist_ok=True)
@@ -32,6 +45,77 @@ class CoverageIntegrationTests(unittest.TestCase):
         self.addCleanup(self.scratch.cleanup)
         self.root = Path(self.scratch.name)
         (self.root / "src").mkdir()
+
+    def test_dotnet_solution_does_not_select_unlisted_unity_ide_projects(self):
+        resolver = load_script("solution", "src/net-tmpl/overlay/tools/scripts/dotnet_solution.py")
+        real = self.root / "src/App/App.csproj"
+        unity = self.root / "src/Game/Assembly-CSharp.csproj"
+        for project in (real, unity):
+            project.parent.mkdir()
+            project.write_text("<Project/>", encoding="utf-8")
+        solution = self.root / "Projects.slnx"
+        solution.write_text('<Solution><Project Path="src/App/App.csproj"/></Solution>', "utf-8")
+        with patch.object(Path, "cwd", return_value=self.root):
+            self.assertEqual(
+                ["src/App/App.csproj"],
+                [project.as_posix() for project in resolver.solution_projects(solution)],
+            )
+
+    def test_dotnet_solution_uses_effective_msbuild_configuration(self):
+        resolver = load_script("solution", "src/net-tmpl/overlay/tools/scripts/dotnet_solution.py")
+        selected = PurePosixPath("src/App/App.csproj")
+        excluded = PurePosixPath("tests/App.Tests/App.Tests.csproj")
+
+        def msbuild(command, **_):
+            output = next(
+                argument.split("=", 1)[1]
+                for argument in command
+                if argument.startswith("-p:RepoTemplateSolutionOutput=")
+            )
+            solution = ET.Element("SolutionConfiguration")
+            for path, enabled in ((selected, "True"), (excluded, "False")):
+                project = ET.SubElement(
+                    solution,
+                    "ProjectConfiguration",
+                    AbsolutePath=str(self.root / path),
+                    BuildProjectInSolution=enabled,
+                )
+                project.text = "Release|x64"
+            ET.ElementTree(solution).write(output, encoding="utf-8")
+
+        with patch.object(resolver.subprocess, "run", side_effect=msbuild) as run:
+            self.assertEqual(
+                {selected: ("Release", "x64")},
+                resolver.solution_configurations(
+                    "App.slnx", [selected, excluded], "Debug", root=self.root
+                ),
+            )
+        self.assertIn("-p:Configuration=Debug", run.call_args.args[0])
+
+    def test_dotnet_cache_filter_applies_only_next_to_a_project(self):
+        resolver = load_script("solution", "src/net-tmpl/overlay/tools/scripts/dotnet_solution.py")
+        package = self.root / "src/group/App"
+        package.mkdir(parents=True)
+        (package / "App.csproj").touch()
+        (self.root / "src/source").mkdir()
+        with chdir(self.root):
+            self.assertTrue(resolver.dotnet_artifact_path(Path("src/group/App/bin/result.txt")))
+            self.assertTrue(resolver.dotnet_artifact_path(Path("src/group/App/obj/result.txt")))
+            self.assertFalse(resolver.dotnet_artifact_path(Path("src/source/bin/source.txt")))
+            self.assertFalse(resolver.dotnet_artifact_path(Path("docs/bin/example.md")))
+
+    def test_build_output_replaces_artifacts_and_preserves_a_failed_build(self):
+        writer = load_script("build_output", "src/base-tmpl/tools/scripts/build_output.py")
+        output = self.root / "builds/App/release"
+        output.mkdir(parents=True)
+        (output / "obsolete.dll").write_bytes(b"old")
+        with self.assertRaises(RuntimeError), writer.staged_build(output) as stage:
+            (stage / "broken.dll").write_bytes(b"partial")
+            raise RuntimeError("interrupted build")
+        self.assertEqual(["obsolete.dll"], sorted(path.name for path in output.iterdir()))
+        with writer.staged_build(output) as stage:
+            (stage / "App.dll").write_bytes(b"complete")
+        self.assertEqual(["App.dll"], sorted(path.name for path in output.iterdir()))
 
     def test_net_runner_selects_test_projects_and_ignores_helper_projects(self):
         test_project = self.root / "tests/Example.Tests/Example.Tests.csproj"
@@ -47,7 +131,139 @@ class CoverageIntegrationTests(unittest.TestCase):
             "<Project><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>",
             encoding="utf-8",
         )
-        self.assertEqual([test_project], net_runner.discover_test_projects(self.root))
+        declared = [
+            PurePosixPath(path.relative_to(self.root).as_posix())
+            for path in (test_project, helper_project)
+        ]
+        self.assertEqual([test_project], net_runner.discover_test_projects(self.root, declared))
+        with self.assertRaisesRegex(ValueError, "missing from the solution"):
+            net_runner.discover_test_projects(self.root, declared[1:])
+
+        other_language = test_project.with_suffix(".fsproj")
+        other_language.write_bytes(test_project.read_bytes())
+        declared.append(PurePosixPath(other_language.relative_to(self.root).as_posix()))
+        with self.assertRaisesRegex(ValueError, "Unsupported test project"):
+            net_runner.discover_test_projects(self.root, declared)
+
+    def test_net_runner_does_not_execute_stale_binaries_of_disabled_projects(self):
+        source = PurePosixPath("src/App/App.csproj")
+        test = PurePosixPath("tests/App.Tests/App.Tests.csproj")
+        (self.root / source).parent.mkdir()
+        (self.root / test).parent.mkdir(parents=True)
+        (self.root / source).write_text("<Project />", encoding="utf-8")
+        (self.root / test).write_text(
+            "<Project><PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup></Project>",
+            encoding="utf-8",
+        )
+        stale = (self.root / test).parent / "bin/Debug/net10.0/App.Tests.dll"
+        stale.parent.mkdir(parents=True)
+        stale.touch()
+        coverage = self.root / "tools/coverage"
+        coverage.mkdir(parents=True)
+        (coverage / "policy.json").write_text("{}", encoding="utf-8")
+        (self.root / "templates.json").write_text(
+            json.dumps(
+                {
+                    "schemaVersion": 1,
+                    "generation": {"mode": "profiles", "name": "App", "profiles": ["net"]},
+                    "templates": [{"profile": "net"}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        resolver = SimpleNamespace(
+            solution_projects=lambda _: [source, test],
+            solution_configurations=lambda *_: {source: ("Debug", "AnyCPU")},
+            project_output=None,
+        )
+        with (
+            chdir(self.root),
+            patch.dict(sys.modules, {"dotnet_solution": resolver}),
+            patch.object(net_runner.subprocess, "run") as process,
+            self.assertRaisesRegex(ValueError, "No test projects are enabled"),
+        ):
+            net_runner.main("App.slnx")
+        process.assert_not_called()
+
+    def test_python_pytest_rejects_all_types_of_skips_without_terminal_plugin(self):
+        plugin = load_script(
+            "pytest_plugin", "src/python-tmpl/overlay/tools/coverage/pytest_plugin.py"
+        )
+        registered = []
+        plugin.pytest_configure(
+            SimpleNamespace(pluginmanager=SimpleNamespace(register=registered.append))
+        )
+        (checker,) = registered
+        checker.pytest_collectreport(SimpleNamespace(skipped=True, nodeid="test_module"))
+        checker.pytest_runtest_logreport(SimpleNamespace(skipped=True, nodeid="test_setup"))
+        checker.pytest_runtest_logreport(SimpleNamespace(skipped=False, wasxfail="", nodeid="test"))
+        checker.pytest_runtest_logreport(SimpleNamespace(skipped=False, nodeid="pass"))
+        self.assertEqual({"test_module", "test_setup", "test"}, checker.skipped)
+        session = SimpleNamespace(exitstatus=0)
+        checker.pytest_sessionfinish(session, 0)
+        self.assertEqual(1, session.exitstatus)
+        session.exitstatus = 2
+        checker.pytest_sessionfinish(session, 2)
+        self.assertEqual(2, session.exitstatus)
+
+    def test_python_verifies_declared_readme_without_requiring_english(self):
+        project = self.root / "generated"
+        build_tree(ROOT, ["python-library"], "Demo", project, DEFAULT_VERSIONS)
+        package = project / "src/library"
+        self.assertTrue((package / "README.md").is_file())
+        (package / "README_EN.md").unlink()
+
+        def verify():
+            return subprocess.run(
+                [sys.executable, "-B", "tools/scripts/verify.py"],
+                cwd=project,
+                check=False,
+                capture_output=True,
+            )
+
+        self.assertEqual(0, verify().returncode)
+        config = package / "pyproject.toml"
+        config.write_text(
+            config.read_text(encoding="utf-8").replace(
+                'readme = "README.md"', 'readme = "../../README.md"'
+            ),
+            encoding="utf-8",
+        )
+        self.assertIn(b"outside its directory", verify().stderr)
+
+    def test_mkdocs_verify_allows_a_single_language_and_requires_runtime_dockerfile(self):
+        project = self.root / "site"
+        build_tree(ROOT, ["mkdocs-site"], "Demo", project, DEFAULT_VERSIONS)
+        (project / "src/site/index_EN.md").unlink()
+        config = project / "mkdocs.yml"
+        config.write_text(
+            config.read_text(encoding="utf-8").replace("  - Home (English): index_EN.md\n", ""),
+            encoding="utf-8",
+        )
+
+        def verify():
+            return subprocess.run(
+                [sys.executable, "-B", "tools/scripts/verify.py"],
+                cwd=project,
+                check=False,
+                capture_output=True,
+            )
+
+        self.assertEqual(0, verify().returncode)
+        (project / "tools/docker/Dockerfile.runtime").unlink()
+        self.assertIn(b"Dockerfile.runtime", verify().stderr)
+
+    def test_roadmap_keeps_evidence_when_coverage_collection_fails(self):
+        script = load_script("roadmap_tests", "src/roadmap-tmpl/overlay/tools/scripts/tests.py")
+        with (
+            chdir(self.root),
+            patch.object(
+                subprocess, "run", return_value=SimpleNamespace(returncode=1, stdout="failed\n")
+            ),
+        ):
+            self.assertEqual(1, script.main())
+        (log,) = (self.root / ".tmp").glob("roadmap-coverage-*/check.log")
+        self.assertIn("failed\n", log.read_text(encoding="utf-8"))
 
     def test_net_runner_inventory_accepts_additional_razor_source_globs(self):
         (self.root / "src/Example.cs").write_text("class Example {}", encoding="utf-8")
@@ -113,6 +329,29 @@ class CoverageIntegrationTests(unittest.TestCase):
             net_runner.assert_test_results(results)
         with self.assertRaisesRegex(ValueError, "unapproved skipped tests"):
             net_runner.assert_test_results(results, ["Example.Tests.DoesNotExist"])
+
+    def test_net_runner_rejects_unsuccessful_or_empty_trx(self):
+        results = self.root / "results"
+        results.mkdir()
+        (results / "coverage.opencover.xml").write_text("<CoverageSession />", encoding="utf-8")
+        for outcome, summary, passed in (
+            ("Failed", "Completed", 0),
+            ("Aborted", "Completed", 0),
+            ("NotExecuted", "Completed", 0),
+            ("Passed", "Aborted", 1),
+            ("Passed", "Completed", 0),
+        ):
+            with self.subTest(outcome=outcome, summary=summary, passed=passed):
+                (results / "tests.trx").write_text(
+                    f'<TestRun><Results><UnitTestResult testName="Example.Tests.Example" '
+                    f'outcome="{outcome}" /></Results><ResultSummary outcome="{summary}">'
+                    f'<Counters total="1" executed="1" notExecuted="0" passed="{passed}" />'
+                    "</ResultSummary></TestRun>",
+                    encoding="utf-8",
+                )
+                allowed = ["Example.Tests.Example"] if outcome == "NotExecuted" else []
+                with self.assertRaises(ValueError):
+                    net_runner.assert_test_results(results, allowed)
 
     def gate(self, script, config):
         (self.root / "config.json").write_text(json.dumps(config), encoding="utf-8")
@@ -205,8 +444,8 @@ class CoverageIntegrationTests(unittest.TestCase):
         (self.root / "src/unreported.py").write_text("y = 2\n", encoding="utf-8")
         self.assertIn("unreported.py", self.gate(PYTHON_GATE, config).stderr)
 
-    def opencover(self, module_hash, left, right):
-        return f'''<CoverageSession><Modules><Module hash="{module_hash}"><ModuleName>App</ModuleName>
+    def opencover(self, left, right):
+        return f'''<CoverageSession><Modules><Module><ModuleName>App</ModuleName>
 <Files><File uid="1" fullPath="/workspace/src/a.cs"/></Files><Classes><Class><FullName>App.C</FullName>
 <Methods><Method><Name>System.Int32 App.C::M()</Name><SequencePoints>
 <SequencePoint fileid="1" sl="1" vc="1"/></SequencePoints><BranchPoints>
@@ -217,8 +456,8 @@ class CoverageIntegrationTests(unittest.TestCase):
     def test_net_merge_complementary_branches_without_double_counting(self):
         (self.root / "src/a.cs").write_text("source", encoding="utf-8")
         first, second, output = (self.root / name for name in ("a.xml", "b.xml", "merged.xml"))
-        first.write_text(self.opencover("same", 1, 0), encoding="utf-8")
-        second.write_text(self.opencover("same", 0, 1), encoding="utf-8")
+        first.write_text(self.opencover(1, 0), encoding="utf-8")
+        second.write_text(self.opencover(0, 1), encoding="utf-8")
         identities = {
             (str(first), "App"): ("same-dll", "same-pdb"),
             (str(second), "App"): ("same-dll", "same-pdb"),
@@ -233,9 +472,7 @@ class CoverageIntegrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "identity changed"):
             merge.merge_reports([first, second], ["src/a.cs"], output, identities)
         identities[(str(second), "App")] = ("same-dll", "same-pdb")
-        second.write_text(
-            self.opencover("same", 0, 1).replace('path="1"', 'path="2"'), encoding="utf-8"
-        )
+        second.write_text(self.opencover(0, 1).replace('path="1"', 'path="2"'), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "point inventory differs"):
             merge.merge_reports([first, second], ["src/a.cs"], output, identities)
 
@@ -244,7 +481,7 @@ class CoverageIntegrationTests(unittest.TestCase):
         report = self.root / "a.xml"
         output = self.root / "merged.xml"
         report.write_text(
-            self.opencover("same", 1, 0).replace(
+            self.opencover(1, 0).replace(
                 '<BranchPoint fileid="1" sl="1"',
                 '<BranchPoint fileid="1" sl="2"',
             ),
@@ -273,7 +510,7 @@ class CoverageIntegrationTests(unittest.TestCase):
         (self.root / "src/a.cs").write_text("branch line\n", encoding="utf-8")
         report = self.root / "a.xml"
         output = self.root / "merged.xml"
-        xml = self.opencover("same", 1, 0).replace(
+        xml = self.opencover(1, 0).replace(
             '<SequencePoint fileid="1" sl="1" vc="1"/>',
             '<SequencePoint fileid="1" sl="1" vc="0"/>',
         )
@@ -291,7 +528,7 @@ class CoverageIntegrationTests(unittest.TestCase):
     def test_net_missing_source_and_duplicate_class_names_fail(self):
         report = self.root / "a.xml"
         report.write_text(
-            self.opencover("same", 1, 0).replace("/workspace/src/a.cs", "a.cs"), encoding="utf-8"
+            self.opencover(1, 0).replace("/workspace/src/a.cs", "a.cs"), encoding="utf-8"
         )
         with self.assertRaisesRegex(ValueError, "uniquely map"):
             merge.merge_reports(

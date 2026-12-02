@@ -8,6 +8,8 @@ services:
       target: tests
     working_dir: /workspace
     command: ["python3", "tools/scripts/tests.py"]
+    environment:
+      CONFIG: ${CONFIG:-Debug}
     volumes:
       - ../..:/workspace
 # {{COMPOSE_PROFILE_SERVICES}}

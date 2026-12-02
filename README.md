@@ -29,19 +29,19 @@
 
 ## Создание проекта
 
-Из корня каталога на Windows, Linux и macOS запустите `make -f make/Makefile generate PROFILE=base NAME=Demo DESTINATION=.tmp/demo`. Для команд Make нужны Python 3.12 и Docker Compose. `PYTHON` позволяет выбрать интерпретатор. Git при генерации не инициализируется.
+Из корня каталога на Windows, Linux и macOS запустите `make -f make/Makefile generate PROFILE=base NAME=Demo DESTINATION=.tmp/demo`. Генерация использует Python 3.12 на хосте. Для контейнерных задач нужен Docker Compose. `PYTHON` позволяет выбрать интерпретатор. Git при генерации не инициализируется.
 
-Версия каталога хранится в `VERSION`. Генератор записывает версии профилей, параметры и итоговые требования к путям в корневой `templates.json`. Для воспроизведения локального Git-тега выпуска задайте `CATALOG_VERSION`.
+Версия каталога хранится в `VERSION`. Генератор записывает версии профилей, применимые параметры и итоговые требования к путям в корневой `templates.json`. Для воспроизведения локального Git-тега выпуска задайте `CATALOG_VERSION`.
 
 [История изменений каталога](CHANGELOG.md) · [Changelog in English](CHANGELOG_EN.md)
 
 Для .NET-профилей `DOTNET_SDK_VERSION` выбирает SDK ветки `10.0` для `global.json` и Docker, а `TARGET_FRAMEWORK` принимает `net10.0`. Для Python-профилей `PYTHON_VERSION` задаёт образ, минимальную версию компонентов и цель Ruff.
 
-Команды обновления описаны в [инструкции](docs/template-update.md).
+Команды обновления описаны в [инструкции на GitHub Pages](https://simpleunion-space.github.io/repo-templates/template-update/) и [на GitVerse Pages](https://simpleunion-space.gitverse.site/repo-templates/template-update/).
 
 Профили одной ветки .NET или Python объединяются через `PROFILE` и список `WITH_PROFILES` через запятую. Общая основа применяется один раз. Пример: `PROFILE=net-apiapp WITH_PROFILES=net-webapp,net-workerapp,net-library`. Ansible и Salt создаются отдельно.
 
-Для именованных компонентов задайте `COMPONENTS` списком `профиль=имя` через запятую. См. [примеры](docs/experimental-generator.md).
+Для именованных компонентов задайте `COMPONENTS` списком `профиль=имя` через запятую. [Примеры на GitHub Pages](https://simpleunion-space.github.io/repo-templates/experimental-generator/) · [На GitVerse Pages](https://simpleunion-space.gitverse.site/repo-templates/experimental-generator/)
 
 `net-library` подключается к выбранным .NET приложениям через `ProjectReference`, только если профиль выбран явно. `net-unity` использует Unity Editor и не получает автоматическую ссылку на `net-library`. `python-library` автоматически устанавливается и импортируется Python-приложениями, когда выбран вместе с ними. Python API и Web работают как отдельные Django-сервисы; Worker работает отдельным процессом. Django-заготовки не добавляют моделей, миграций или внешнюю базу данных.
 
@@ -51,7 +51,7 @@
 
 Каждый создаваемый репозиторий получает root-файл `{{PRJ_NAME}}.code-workspace`: он открывает текущую папку, исключает производные каталоги из проводника, поиска и watcher, а также предлагает расширения для выбранного профиля. Рекомендации не устанавливают расширения и не запускают сборку. У .NET-профилей файл `{{PRJ_NAME}}.slnx` расположен в корне создаваемого репозитория; проекты остаются в `src/` и `tests/`.
 
-`make -f make/Makefile verify`, `make -f make/Makefile tests` и `make -f make/Makefile build` запускают сервисы выбранных .NET-компонентов. `net-unity` использует Unity `6000.3.28f1` по умолчанию. Для контейнерных сборок и тестов нужен соответствующий образ GameCI, файл Unity Personal на хосте и данные Unity ID. Явный путь к ULF задаётся через `UNITY_LICENSE_FILE`. Для нативной сборки используйте установленный Unity Editor с модулем целевой платформы. iOS требует macOS и Xcode.
+`make -f make/Makefile verify`, `make -f make/Makefile tests` и `make -f make/Makefile build` запускают задачи выбранных .NET-компонентов. Для `net-unity` сборку и EditMode выполняет Unity CLI на хосте с активированной лицензией Editor. По умолчанию используется Unity `6000.3.28f1`. Сервисная учётная запись задаётся через `UNITY_SERVICE_ACCOUNT_ID` и `UNITY_SERVICE_ACCOUNT_SECRET`. Для iOS нужны macOS и Xcode.
 
 Русская документация обязательна; английская необязательна.
 
@@ -60,28 +60,31 @@
 Запустите `make -f make/Makefile verify`, `make -f make/Makefile tests` и
 `make -f make/Makefile build`. Проверки охватывают манифесты, состав
 сгенерированных профилей, обновление и линтеры. Сборка создаёт локальные
-`builds/catalog/debug` и `builds/site/debug`: snapshot-архив каталога, manifest,
-`SHA256SUMS` и Jekyll-сайт. Это не GitHub Release.
+`builds/catalog/debug` и `builds/site/debug` с архивом каталога, манифестом версий и Jekyll-сайтом.
+
+Для полного локального прогона сохраните ключи Unity в `.tmp/unity/.env` и запустите `make -f make/Makefile tests FULL=1`. Команда проверяет все одиночные профили, `net-all` и `python-all`, включая запуск Unity CLI на хосте. [Полный локальный прогон](https://simpleunion-space.github.io/repo-templates/development/#full-local-run)
 
 Во всех генерируемых репозиториях обязательны `src`, `make`, `tests`, `tools` и `docs`. `make -f make/Makefile verify` проверяет локальный контракт из `templates.json` и профильные правила. Для него достаточно файлов самого проекта и образа проверки. Компоненты размещаются в парных каталогах `src/` и `tests/`, а артефакты сборок — в `builds/<component>/<config>`. `tools/docker/compose.yaml` получают .NET API/Web/Worker, Python API/Web/Worker и MkDocs preview.
 
-Корень `repo-template` сам соответствует обязательному контракту `base-tmpl`. Его расширения — `src/*-tmpl`, каталоговые unittest, генераторы в `tools/generators/` и root-only `.github`; `builds/catalog/debug` и `builds/site/debug` создаются только локальной сборкой и не отслеживаются Git. Root-only также остаются расширенные Docker-инструменты, `.yamllint`, GitHub Pages/Release/Issue/PR-конфигурация и Jekyll-документация; они не переносятся в создаваемые репозитории.
+Корень `repo-template` применяет базовый контракт в режиме каталога. Источники шаблонов находятся в `src/*-tmpl`, генераторы в `tools/generators/`, а каталоговые unittest запускаются `tools/scripts/tests.py`. Расширенные Docker-инструменты, `.yamllint`, конфигурация площадок и Jekyll-документация относятся к каталогу. Локальная сборка создаёт `builds/catalog/debug` и `builds/site/debug`.
 Подробные правила работы агентов описаны в AGENTS.md.
 
 ## Площадки
 
-Документация из `docs/` публикуется средствами GitHub Pages и GitVerse Pages. [Настройка площадок](maintainers/hosting.md)
+[Участие в проекте](CONTRIBUTING.md) · [Сообщить об уязвимости](SECURITY.md)
+
+Сайт документации собирается из `docs/`. Навигация исходных Markdown-файлов рассчитана на собранный сайт. [GitHub Pages](https://simpleunion-space.github.io/repo-templates/) · [GitVerse Pages](https://simpleunion-space.gitverse.site/repo-templates/)
 
 На GitVerse и GitFlic откройте нужный Markdown-шаблон и скопируйте его в описание.
 
 [Фича](docs/issue-templates/Feature.md) · [Баг](docs/issue-templates/Bug.md) · [Запрос на слияние](.github/PULL_REQUEST_TEMPLATE.md)
 
-На GitHub выберите **Feature request** или **Bug report** при создании Issue. Для Pull Request подставляется двуязычный чеклист. [Формы GitHub](maintainers/github.md)
+На GitHub выберите **Feature request** или **Bug report** при создании Issue. Для Pull Request подставляется двуязычный чеклист.
 
-Отправка одного аннотированного SemVer-тега `vX.Y.Z` на GitHub и GitVerse запускает сборку и публикацию релиза на обеих площадках. [Инструкция выпуска](maintainers/releases.md)
+Отправка SemVer-тега `vX.Y.Z` на GitHub и GitVerse запускает сборку и публикацию архива на обеих площадках. Версия тега должна совпадать с `VERSION` в отмеченном снимке. [Публикация и восстановление релиза](https://simpleunion-space.github.io/repo-templates/development/#release-publishing)
 
 Профиль `roadmap` содержит проверки структуры и локальных ссылок; см. `src/roadmap-tmpl/AGENTS.md`.
 
-Единые цели Make — `help`, `verify`, `build`, `tests`, `up` и `down`. `build` использует профильный Compose-файл сборки или `BUILD_COMPOSE_FILE`. Без файла сборка неприменима. `CONFIG=Release` выбирает Release вместо Debug. `up/down` напрямую вызывают Compose для `local`, а `ENV=local_docker` выбирает режим с пересборкой при запуске. Команды каталога — `generate`, `update-plan`, `update-apply` и `update-recover`.
+Единые цели Make — `help`, `verify`, `build`, `tests`, `up` и `down`. Контейнерная сборка использует профильный Compose-файл или `BUILD_COMPOSE_FILE`. Unity CLI запускает сборку Unity на хосте. `CONFIG=Release` выбирает конфигурацию Release. `up/down` вызывают Compose, а `ENV=local_docker` включает пересборку при запуске. Команды каталога — `generate`, `update-plan`, `update-apply` и `update-recover`.
 
 Итоговые отчёты хранятся в reports/<проверка>/<прогон>/report.md. Технические XML, JSON и логи сохраняются в .tmp/. Local VM описан в профиле Ansible как опция, которую реализует владелец стенда.

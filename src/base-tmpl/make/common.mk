@@ -18,11 +18,13 @@ LOCAL_DOCKER_COMPOSE_FILE ?= $(RUNTIME_FILE)
 LOCAL_COMPOSE_SERVICES ?= $(RUNTIME_SERVICE)
 LOCAL_DOCKER_COMPOSE_SERVICES ?= $(RUNTIME_SERVICE)
 VERIFY_EXTRA_COMPOSE_FILE ?=
+VERIFY_BUILD ?= 1
 BUILD_COMPOSE_FILE ?= tools/docker/build.yaml
 TESTS_COMPOSE_FILE ?= tools/docker/tests.yaml
+tests_command := tools/scripts/run_compose.py tests
 
 export CONFIG ENV
-export VERIFY_EXTRA_COMPOSE_FILE BUILD_COMPOSE_FILE TESTS_COMPOSE_FILE
+export VERIFY_EXTRA_COMPOSE_FILE VERIFY_BUILD BUILD_COMPOSE_FILE TESTS_COMPOSE_FILE
 
 help:
 	@echo Commands: help, verify, build CONFIG=Debug or Release, tests, up/down ENV=local or local_docker
@@ -37,7 +39,7 @@ build:
 
 tests:
 ifeq ($(LOCAL_VM),0)
-	@"$(PYTHON)" tools/scripts/run_compose.py tests
+	@"$(PYTHON)" $(tests_command)
 else ifeq ($(LOCAL_VM),1)
 	@echo Not applicable: use the infrastructure repository that implements Local VM.
 	@exit 2

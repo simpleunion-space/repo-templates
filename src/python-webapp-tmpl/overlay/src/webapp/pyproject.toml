@@ -6,9 +6,11 @@ build-backend = "hatchling.build"
 name = "{{PYTHON_PACKAGE}}-webapp"
 version = "0.1.0"
 description = "Django HTML application with a health endpoint and no database models."
-readme = "README_EN.md"
+readme = "README.md"
 requires-python = ">={{PYTHON_VERSION}}"
-dependencies = ["Django>=5.2,<6"]
+dependencies = [
+    "Django>=5.2,<6",
+{{PYTHON_LIBRARY_DEPENDENCY}}]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/{{PYTHON_PACKAGE}}_web"]

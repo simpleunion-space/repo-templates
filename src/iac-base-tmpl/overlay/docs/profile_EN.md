@@ -1,6 +1,6 @@
 # IaC Base Profile
 
-This profile does not choose Ansible, Salt, or another tool. It creates `src/modules` and `src/environments`, while required `tests` deliberately contains only `.gitkeep`. `build` remains optional and absent: IaC has no build command. `verify` performs an offline template-contract check, and `tests` has no project test suite.
+The profile creates `src/modules` and `src/environments` for the IaC tool you choose. `verify` performs an offline template-contract check. `tests` runs any added Python unittest modules or reports a skip when `tests/` contains no test files. The `build` target reports that it is inapplicable.
 
 Before the first apply operation, document the selected tool, its validate and plan commands, secret source, state boundaries, and safe rollback order. Apply must not be the default action and is not added to the Makefile.
 

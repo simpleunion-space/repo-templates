@@ -1,3 +1,4 @@
 {
-  "platform": "EditMode"
+  "platform": "EditMode",
+  "scene": "Assets/{{PRJ_NAME}}/Scenes/Bootstrap.unity"
 }

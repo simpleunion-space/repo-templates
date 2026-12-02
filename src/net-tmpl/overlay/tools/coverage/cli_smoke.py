@@ -1,6 +1,5 @@
 """Run the built CLI under Coverlet; reject missing or incomplete evidence."""
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,17 +9,17 @@ import sys
 import xml.etree.ElementTree as ET
 
 
-def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def module_fingerprints(directory):
+def module_contents(directory):
     result = {}
     for dll in directory.glob("*.dll"):
         pdb = dll.with_suffix(".pdb")
         if pdb.is_file():
-            result[dll.stem] = [digest(dll), digest(pdb)]
+            result[dll.stem] = (dll.read_bytes(), pdb.read_bytes())
     return result
+
+
+def runtime_settings(dll):
+    return tuple(dll.with_suffix(suffix).read_bytes() for suffix in (".runtimeconfig.json", ".deps.json"))
 
 
 def checked_path(root, text):
@@ -47,7 +46,8 @@ def main():
             or project.stem != project.parent.name):
         raise ValueError("unexpected CLI project")
     name = project.stem
-    candidates = sorted((project.parent / "bin" / "Debug").rglob(name + ".dll"))
+    output = checked_path(root, os.environ.get("TEMPLATE_CLI_OUTPUT") or project.parent / "bin" / "Debug")
+    candidates = sorted(output.rglob(name + ".dll"))
     candidates = [path for path in candidates if path.with_suffix(".pdb").is_file()
                   and path.with_suffix(".runtimeconfig.json").is_file()
                   and path.with_suffix(".deps.json").is_file()]
@@ -56,19 +56,14 @@ def main():
     source = candidates[0].resolve(strict=True)
     if not source.is_relative_to(root):
         raise ValueError("CLI build is outside the project")
-    baseline = {"dll": digest(source), "pdb": digest(source.with_suffix(".pdb")),
-                "runtimeconfig": digest(source.with_suffix(".runtimeconfig.json")),
-                "deps": digest(source.with_suffix(".deps.json"))}
-    modules_before = module_fingerprints(source.parent)
+    settings_before = runtime_settings(source)
+    modules_before = module_contents(source.parent)
     runtime = stage / "runtime"
     shutil.copytree(source.parent, runtime)
     target = runtime / source.name
-    if digest(target) != baseline["dll"] or digest(target.with_suffix(".pdb")) != baseline["pdb"]:
-        raise ValueError("copied CLI DLL/PDB differs from the build")
-    if (digest(target.with_suffix(".runtimeconfig.json")) != baseline["runtimeconfig"]
-            or digest(target.with_suffix(".deps.json")) != baseline["deps"]):
+    if runtime_settings(target) != settings_before:
         raise ValueError("copied CLI runtime configuration differs from the build")
-    if module_fingerprints(runtime) != modules_before:
+    if module_contents(runtime) != modules_before:
         raise ValueError("copied runtime modules differ from the build")
     coverlet = os.environ.get("TEMPLATE_COVERLET", "/opt/coverage-tools/coverlet")
     if not Path(coverlet).is_file() or not os.access(coverlet, os.X_OK):
@@ -106,19 +101,13 @@ def main():
     own_module = report_modules[names.index(name)]
     if not any(int(point.get("vc", "0")) > 0 for point in own_module.iter("SequencePoint")):
         raise ValueError("CLI coverage report has no visited CLI sequence points")
-    if (digest(source) != baseline["dll"] or digest(source.with_suffix(".pdb")) != baseline["pdb"]
-            or digest(target) != baseline["dll"] or digest(target.with_suffix(".pdb")) != baseline["pdb"]):
-        raise ValueError("CLI DLL/PDB changed or Coverlet did not restore them")
-    if module_fingerprints(source.parent) != modules_before or module_fingerprints(runtime) != modules_before:
+    if module_contents(source.parent) != modules_before or module_contents(runtime) != modules_before:
         raise ValueError("CLI runtime DLL/PDB changed during the smoke test")
-    for suffix, key in ((".runtimeconfig.json", "runtimeconfig"), (".deps.json", "deps")):
-        if digest(source.with_suffix(suffix)) != baseline[key] or digest(target.with_suffix(suffix)) != baseline[key]:
-            raise ValueError("CLI runtime configuration changed during the smoke test")
+    if runtime_settings(source) != settings_before or runtime_settings(target) != settings_before:
+        raise ValueError("CLI runtime configuration changed during the smoke test")
+    shutil.copyfile(report, stage / "verified.opencover.xml")
     receipt = {"project": project.relative_to(root).as_posix(), "module": name,
-               "dll_sha256": baseline["dll"], "pdb_sha256": baseline["pdb"],
-               "runtimeconfig_sha256": baseline["runtimeconfig"], "deps_sha256": baseline["deps"],
-               "target_pid": marker["pid"], "report_sha256": digest(report), "expected": args.expected,
-               "modules": {module: modules_before[module] for module in names}}
+               "target_pid": marker["pid"], "expected": args.expected, "modules": names}
     (stage / "receipt.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
 
 

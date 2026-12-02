@@ -1,40 +1,34 @@
-using System;
-using System.IO;
-using UnityEditor;
-using UnityEditor.Build.Reporting;
-
 namespace {{PRJ_NAME}}.Editor
 {
     public static class TemplateBuild
     {
-        private const string BootstrapScene = "Assets/{{PRJ_NAME}}/Scenes/Bootstrap.unity";
-
         public static void Build()
         {
-            var output = Environment.GetEnvironmentVariable("UNITY_BUILD_OUTPUT");
+            var output = global::System.Environment.GetEnvironmentVariable("UNITY_BUILD_OUTPUT");
             if (string.IsNullOrWhiteSpace(output))
             {
-                throw new InvalidOperationException("UNITY_BUILD_OUTPUT must be set.");
+                throw new global::System.InvalidOperationException("UNITY_BUILD_OUTPUT must be set.");
             }
 
-            if (!File.Exists(BootstrapScene))
+            var scene = global::System.Environment.GetEnvironmentVariable("UNITY_BUILD_SCENE");
+            if (string.IsNullOrWhiteSpace(scene) || !global::System.IO.File.Exists(scene))
             {
-                throw new FileNotFoundException("The template build scene is missing.", BootstrapScene);
+                throw new global::System.IO.FileNotFoundException("The configured Unity build scene is missing.", scene);
             }
 
-            Directory.CreateDirectory(Path.GetDirectoryName(output)!);
-            var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
+            global::System.IO.Directory.CreateDirectory(global::System.IO.Path.GetDirectoryName(output)!);
+            var report = global::UnityEditor.BuildPipeline.BuildPlayer(new global::UnityEditor.BuildPlayerOptions
             {
-                scenes = new[] { BootstrapScene },
+                scenes = new[] { scene },
                 locationPathName = output,
-                target = EditorUserBuildSettings.activeBuildTarget,
-                options = Environment.GetEnvironmentVariable("TEMPLATE_BUILD_CONFIGURATION") == "Debug"
-                    ? BuildOptions.Development : BuildOptions.None
+                target = global::UnityEditor.EditorUserBuildSettings.activeBuildTarget,
+                options = global::System.Environment.GetEnvironmentVariable("TEMPLATE_BUILD_CONFIGURATION") == "Debug"
+                    ? global::UnityEditor.BuildOptions.Development : global::UnityEditor.BuildOptions.None
             });
 
-            if (report.summary.result != BuildResult.Succeeded)
+            if (report.summary.result != global::UnityEditor.Build.Reporting.BuildResult.Succeeded)
             {
-                throw new InvalidOperationException($"Unity build failed: {report.summary.result}.");
+                throw new global::System.InvalidOperationException($"Unity build failed: {report.summary.result}.");
             }
         }
     }

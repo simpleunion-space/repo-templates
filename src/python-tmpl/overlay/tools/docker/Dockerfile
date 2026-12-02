@@ -1,10 +1,9 @@
-FROM python:{{PYTHON_VERSION}}-slim
+FROM python:{{PYTHON_VERSION}}-slim-bookworm
 
-RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends git=1:2.39.5-0+deb12u3 && rm -rf /var/lib/apt/lists/*
 
-RUN python -m pip install --no-cache-dir \
-    "build>=1.2,<2" \
-    "hatchling>=1.27,<2" \
-    "pytest>=8.3,<9" \
-    "coverage>=7.10,<8" \
-    "ruff>=0.11,<1"
+COPY pyproject.toml /tmp/project-dev.toml
+RUN python -c 'import tomllib; print(*tomllib.load(open("/tmp/project-dev.toml", "rb"))["dependency-groups"]["dev"], sep="\n")' \
+       > /tmp/project-dev.txt \
+    && python -m pip install --no-cache-dir -r /tmp/project-dev.txt \
+    && rm -f /tmp/project-dev.toml /tmp/project-dev.txt

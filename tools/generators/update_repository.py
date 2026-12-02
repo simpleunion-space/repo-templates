@@ -2,7 +2,7 @@
 
 import argparse
 import base64
-import hashlib
+import errno
 import json
 import os
 import re
@@ -15,15 +15,19 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
 if __package__:
-    from .manifest import replay_arguments, version
-    from .release import CATALOG, git, render, tag_commit
+    from ..scripts import template_paths
+    from .manifest import replay_arguments, template_receipt, version
+    from .release import CATALOG, git, read_archive, render
 else:
-    from manifest import replay_arguments, version
-    from release import CATALOG, git, render, tag_commit
+    from manifest import replay_arguments, template_receipt, version
+    from release import CATALOG, git, read_archive, render
+    from scripts import template_paths
 
 RECEIPT = "templates.json"
 STATE = "template-updater"
-PRIVATE = {".git", ".tmp", "reports", "builds"}
+PLAN_SCHEMA = 3
+checked_path = template_paths.checked_path
+relative_path = template_paths.managed_path
 
 
 def encoded(value):
@@ -38,41 +42,7 @@ def project_root(path):
     return root
 
 
-def relative_path(value):
-    path = PurePosixPath(value)
-    if (
-        not path.parts
-        or path.as_posix() != value
-        or path.is_absolute()
-        or path.parts[0].casefold() in PRIVATE
-        or any(
-            part.casefold() in {".", "..", ".git"}
-            or part.endswith((" ", "."))
-            or re.search(r'[<>:"\\|?*\x00-\x1f]', part)
-            or re.fullmatch(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?", part, re.IGNORECASE)
-            for part in path.parts
-        )
-    ):
-        raise ValueError(f"Unsafe managed path: {value!r}")
-    return path
-
-
-def checked_path(root, parts):
-    current = root
-    for index, part in enumerate(parts):
-        current /= part
-        try:
-            info = current.lstat()
-        except FileNotFoundError:
-            return current.joinpath(*parts[index + 1 :])
-        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
-            raise ValueError(f"Link or reparse point: {current}")
-        if index < len(parts) - 1 and not stat.S_ISDIR(info.st_mode):
-            raise ValueError(f"Parent path is occupied: {current}")
-    return current
-
-
-def file_state(root, rel):
+def file_state(root, rel, *, local_mode=True):
     item = checked_path(root, relative_path(rel).parts)
     try:
         info = item.lstat()
@@ -80,38 +50,66 @@ def file_state(root, rel):
         return None
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
         raise ValueError(f"Expected an independent regular file: {rel}")
-    return {
+    state = {
         "data": base64.b64encode(item.read_bytes()).decode("ascii"),
         "executable": os.name != "nt" and bool(info.st_mode & stat.S_IXUSR),
     }
+    if local_mode and os.name != "nt":
+        state["mode"] = stat.S_IMODE(info.st_mode)
+    return state
 
 
 def data(state):
     return base64.b64decode(state["data"], validate=True)
 
 
-def atomic_write(path, content, executable=False):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(prefix=".template-write-", dir=path.parent)
-    temp = Path(name)
+def atomic_write(path, content, executable=False, *, mode=None, temporary=None, private=False):
+    if temporary is None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(prefix=".template-write-", dir=path.parent)
+        temp = Path(name)
+    else:
+        temp = temporary
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
     try:
         with os.fdopen(fd, "wb") as stream:
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
-        if os.name != "nt":
-            temp.chmod(0o755 if executable else 0o644)
+        if os.name != "nt" and not private:
+            temp.chmod(mode if mode is not None else (0o755 if executable else 0o644))
         os.replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)
 
 
-def replace_file(root, rel, state):
+def replace_file(root, rel, state, *, temporary=None):
     path = checked_path(root, relative_path(rel).parts)
     if state is None:
         path.unlink(missing_ok=True)
     else:
-        atomic_write(path, data(state), state["executable"])
+        atomic_write(
+            path, data(state), state["executable"], mode=state.get("mode"), temporary=temporary
+        )
+
+
+def template_state(state):
+    """Compare release bytes and Git's executable flag independently of local permissions."""
+    if state is None:
+        return None
+    return {key: value for key, value in state.items() if key != "mode"}
+
+
+def updated_mode(state, current):
+    if state is None or os.name == "nt":
+        return state
+    executable = state["executable"]
+    mode = current.get("mode") if current else None
+    if mode is None:
+        mode = 0o755 if executable else 0o644
+    elif executable != current["executable"]:
+        mode = mode | ((mode & 0o444) >> 2) | stat.S_IXUSR if executable else mode & ~0o111
+    return {**state, "mode": mode}
 
 
 def read_receipt(root):
@@ -121,22 +119,16 @@ def read_receipt(root):
             "templates.json is missing; connect the project to a catalog release first"
         )
     receipt = json.loads(data(state))
-    if (
-        receipt["schemaVersion"] != 1
-        or receipt.get("source") != "release"
-        or "contract" not in receipt
-    ):
+    template_receipt.normalized_receipt(receipt)
+    if receipt["source"] != "release":
         raise ValueError("A release-based templates.json is required")
-    versions = {version(entry["version"]) for entry in receipt["templates"]}
-    if len(versions) != 1:
-        raise ValueError("templates.json must name one catalog release")
-    return receipt, versions.pop()
+    return receipt, receipt["templates"][0]["version"]
 
 
 def template_files(root):
     files = set()
     for path in root.rglob("*"):
-        if path.is_symlink() or getattr(path.lstat(), "st_file_attributes", 0) & 0x400:
+        if template_paths.is_link(path.lstat()):
             raise ValueError(f"Link in rendered release: {path}")
         if not path.is_dir():
             files.add(relative_path(path.relative_to(root).as_posix()).as_posix())
@@ -181,9 +173,18 @@ def merge_text(old, current, new, scratch):
     }
 
 
+def planned_states(actions):
+    changed = {}
+    for item in actions:
+        if "from" in item:
+            changed[item["from"]] = None
+        changed[item["path"]] = item["after"]
+    return changed
+
+
 def contract_conflicts(root, contract, actions):
     """Check the target requirements against the worktree after planned writes."""
-    changed = {item["path"]: item["after"] for item in actions}
+    changed = planned_states(actions)
     new_parents = {
         parent.as_posix()
         for path, state in changed.items()
@@ -212,24 +213,75 @@ def contract_conflicts(root, contract, actions):
             }
 
 
+def by_folded_path(paths):
+    result = {path.casefold(): path for path in paths}
+    if len(result) != len(paths):
+        raise ValueError("Managed files collide ignoring case")
+    return result
+
+
+def case_siblings(root, path):
+    """Read directory entry spellings even on case-insensitive filesystems."""
+    destination = checked_path(root, relative_path(path).parts)
+    try:
+        return {
+            entry.name
+            for entry in destination.parent.iterdir()
+            if entry.name.casefold() == destination.name.casefold()
+        }
+    except FileNotFoundError:
+        return set()
+
+
+def plan_file(root, old_dir, new_dir, old_path, new_path, scratch):
+    path = new_path or old_path
+    before = file_state(old_dir, old_path, local_mode=False) if old_path else None
+    after = file_state(new_dir, new_path, local_mode=False) if new_path else None
+    rename = old_path and new_path and old_path != new_path
+    if rename:
+        old, new = relative_path(old_path), relative_path(new_path)
+        if old.parent != new.parent:
+            raise ValueError("Manual migration required: directory name changes case")
+        siblings = case_siblings(root, path)
+        if siblings == {new.name} and template_state(file_state(root, path)) == after:
+            return None
+        if siblings != {old.name}:
+            raise ValueError("Case-only rename conflicts with the local directory entries")
+    elif before == after:
+        return None
+    current = file_state(root, old_path or path)
+    comparable = template_state(current)
+    if not rename and comparable == after:
+        return None
+    if comparable != before and comparable != after:
+        after = merge_text(before, current, after, scratch)
+        if after is None:
+            raise ValueError("Both the project and the release changed the file")
+    action = {"path": path, "before": current, "after": updated_mode(after, current)}
+    if rename:
+        action["from"] = old_path
+    return action
+
+
 def prepare_plan(root, target, scratch, catalog=CATALOG):
     receipt, source = read_receipt(root)
     rendered = []
-    commits = []
-    args = replay_arguments(receipt["generation"])
+    args = replay_arguments(receipt)
     for label, release in (("base", source), ("target", target)):
         work = scratch / label
         work.mkdir()
         destination = work / "result"
-        commit = tag_commit(catalog, release)
-        generated = render(catalog, release, commit, work, destination, args)
+        generated = render(release, read_archive(catalog, release), work, destination, args)
         rendered.append((destination, generated))
-        commits.append(commit)
     (old_dir, old), (new_dir, new) = rendered
-    if any(old[key] != receipt[key] for key in ("templates", "generation", "contract")):
+    recorded = template_receipt.normalized_receipt(receipt)
+    replayed = template_receipt.normalized_receipt(old)
+    if any(replayed[key] != recorded[key] for key in ("templates", "generation", "contract")):
         raise ValueError("templates.json does not reproduce the recorded release composition")
     old_paths = template_files(old_dir)
     new_paths = template_files(new_dir)
+    old_names = by_folded_path(old_paths | {RECEIPT})
+    new_names = by_folded_path(new_paths | {RECEIPT})
     if "managedPaths" in receipt:
         selected = receipt["managedPaths"]
         if not isinstance(selected, list) or len(set(selected)) != len(selected):
@@ -237,49 +289,81 @@ def prepare_plan(root, target, scratch, catalog=CATALOG):
         paths = {relative_path(value).as_posix() for value in selected}
         if paths - (old_paths | new_paths):
             raise ValueError("managedPaths includes paths outside the two rendered releases")
+        by_folded_path(paths | {RECEIPT})
     else:
         paths = old_paths | new_paths
-    if len({item.casefold() for item in paths | {RECEIPT}}) != len(paths | {RECEIPT}):
-        raise ValueError("Managed files collide ignoring case")
+    transitions = set()
+    for existing, incoming in ((old_paths, new_paths), (new_paths, old_paths)):
+        transitions.update(
+            parent.as_posix()
+            for path in incoming - existing
+            for parent in PurePosixPath(path).parents
+            if parent.as_posix() in existing and parent.as_posix() not in incoming
+        )
     actions, conflicts = [], []
-    for rel in sorted(paths - {RECEIPT}):
+    for path in sorted(transitions):
+        if not any(other == path or other.startswith(path + "/") for other in paths):
+            continue
+        current = checked_path(root, relative_path(path).parts)
+        if current.exists() and not (current.is_file() if path in new_paths else current.is_dir()):
+            conflicts.append(
+                {"path": path, "reason": "Manual migration required: file and directory overlap"}
+            )
+    for key in sorted({path.casefold() for path in paths} - {RECEIPT}):
+        old_path, new_path = old_names.get(key), new_names.get(key)
+        rel = new_path or old_path
+        if new_path is None and any(
+            rel == path or rel.startswith(path + "/") for path in transitions
+        ):
+            continue
         try:
-            before = file_state(old_dir, rel)
-            after = file_state(new_dir, rel)
-            if before == after:
-                continue
-            current = file_state(root, rel)
+            item = plan_file(root, old_dir, new_dir, old_path, new_path, scratch)
         except (OSError, ValueError) as error:
             conflicts.append({"path": rel, "reason": str(error)})
             continue
-        if current == after:
-            continue
-        if current != before:
-            after = merge_text(before, current, after, scratch)
-            if after is None:
-                conflicts.append(
-                    {"path": rel, "reason": "Both the project and the release changed the file"}
-                )
-                continue
-        actions.append({"path": rel, "before": current, "after": after})
+        if item is not None:
+            actions.append(item)
+    removed_fields = []
     if source != target:
-        updated = {**receipt, **new}
+        updated = dict(new)
+        obsolete = receipt["generation"].keys() - updated["generation"].keys()
+        removed_fields = [f"generation.{key}" for key in sorted(obsolete)]
+        if "versions" in updated["generation"]:
+            removed_fields.extend(
+                f"generation.versions.{key}"
+                for key in sorted(
+                    receipt["generation"].get("versions", {}).keys()
+                    - updated["generation"]["versions"].keys()
+                )
+            )
         if "managedPaths" in receipt:
-            updated["managedPaths"] = sorted(paths & new_paths)
+            updated["managedPaths"] = sorted(
+                new_names[key] for key in {path.casefold() for path in paths} if key in new_names
+            )
+        current = file_state(root, RECEIPT)
         actions.append(
             {
                 "path": RECEIPT,
-                "before": file_state(root, RECEIPT),
-                "after": {
-                    "data": base64.b64encode(encoded(updated)).decode("ascii"),
-                    "executable": False,
-                },
+                "before": current,
+                "after": updated_mode(
+                    {
+                        "data": base64.b64encode(encoded(updated)).decode("ascii"),
+                        "executable": current["executable"],
+                    },
+                    current,
+                ),
             }
         )
     conflicts.extend(contract_conflicts(root, new["contract"], actions))
-    head = git(root, "rev-parse", "HEAD").decode().strip()
-    identity = hashlib.sha256(encoded([str(root), head, commits, actions, conflicts])).hexdigest()
-    return {"target": target, "identity": identity, "actions": actions, "conflicts": conflicts}
+    return {
+        "schemaVersion": PLAN_SCHEMA,
+        "project": str(root),
+        "source": source,
+        "target": target,
+        "actions": actions,
+        "conflicts": conflicts,
+        "removed_fields": removed_fields,
+    }
 
 
 @contextmanager
@@ -305,18 +389,159 @@ def transaction(root):
         yield checked_path(state, ("journal.json",))
 
 
+def parent_directories(actions):
+    return {
+        parent
+        for item in actions
+        if item["after"] is not None
+        for parent in relative_path(item["path"]).parents
+        if parent.parts
+    }
+
+
+def journal_write(journal, record):
+    atomic_write(journal, encoded(record), private=True)
+
+
+def directory_identity(path):
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or template_paths.is_link(info):
+        raise ValueError(f"Expected a regular directory: {path}")
+    return [info.st_dev, info.st_ino]
+
+
+def create_parents(root, journal, record, item):
+    for parent in sorted(parent_directories([item]), key=lambda path: len(path.parts)):
+        path = checked_path(root, parent.parts)
+        try:
+            path.mkdir()
+        except FileExistsError:
+            continue
+        # If interrupted before this write, recovery leaves the unconfirmed directory in place.
+        record["createdDirectories"][parent.as_posix()] = directory_identity(path)
+        journal_write(journal, record)
+
+
+def matches(root, path, expected):
+    return file_state(root, path, local_mode=expected is None or "mode" in expected) == expected
+
+
+def rename_backup(item):
+    source, target = relative_path(item["from"]), relative_path(item["path"])
+    backup = relative_path(item["renameBackup"])
+    if (
+        source == target
+        or source.as_posix().casefold() != target.as_posix().casefold()
+        or source.parent != target.parent
+        or backup.parent != target.parent
+        or not re.fullmatch(r"\.template-rename-[0-9a-f]{32}", backup.name)
+    ):
+        raise ValueError("Invalid case-only rename in update journal")
+    return backup
+
+
 def apply_actions(root, journal, actions):
     if journal.exists():
         raise ValueError("An interrupted update requires recover")
     if not actions:
         return
-    atomic_write(journal, encoded({"state": "pending", "actions": actions}))
+    actions = [
+        {
+            **item,
+            "temporary": str(
+                PurePosixPath(item["path"]).with_name(f".template-write-{uuid.uuid4().hex}")
+            ),
+        }
+        for item in actions
+    ]
     for item in actions:
-        if file_state(root, item["path"]) != item["before"]:
-            raise ValueError(f"Managed file changed while applying: {item['path']}")
-        replace_file(root, item["path"], item["after"])
-    atomic_write(journal, encoded({"state": "complete"}))
-    journal.unlink()
+        if "from" in item:
+            backup = relative_path(item["path"]).with_name(f".template-rename-{uuid.uuid4().hex}")
+            item["renameBackup"] = backup.as_posix()
+    record = {"state": "pending", "actions": actions, "createdDirectories": {}}
+    journal_write(journal, record)
+    for item in actions:
+        path = item["path"]
+        source = item.get("from", path)
+        if not matches(root, source, item["before"]):
+            raise ValueError(f"Managed file changed while applying: {source}")
+        create_parents(root, journal, record, item)
+        if "from" in item:
+            if case_siblings(root, path) != {relative_path(source).name}:
+                raise ValueError(f"Case-only rename conflicts with local paths: {path}")
+            backup = rename_backup(item)
+            if not matches(root, backup.as_posix(), None):
+                raise ValueError(f"Rename backup path is occupied: {backup}")
+            checked_path(root, relative_path(source).parts).rename(root / backup)
+        replace_file(root, item["path"], item["after"], temporary=journal_temporary(root, item))
+    record["state"] = "complete"
+    journal_write(journal, record)
+    try:
+        retire_rename_backups(root, actions)
+        journal.unlink()
+    except (OSError, ValueError) as error:
+        print(f"Update completed; run recover to clear its journal: {error}", file=sys.stderr)
+
+
+def journal_temporary(root, item):
+    if "temporary" not in item:
+        return None  # A journal from a previous updater.
+    temporary = relative_path(item["temporary"])
+    if temporary.parent != relative_path(item["path"]).parent or not re.fullmatch(
+        r"\.template-write-[0-9a-f]{32}", temporary.name
+    ):
+        raise ValueError("Invalid temporary path in update journal")
+    return checked_path(root, temporary.parts)
+
+
+def retire_rename_backups(root, actions):
+    for item in actions:
+        if "from" in item:
+            backup = rename_backup(item)
+            path = checked_path(root, backup.parts)
+            if not matches(root, backup.as_posix(), None):
+                if not matches(root, backup.as_posix(), item["before"]):
+                    raise ValueError(f"Unexpected local change in rename backup: {backup}")
+                path.unlink()
+
+
+def check_rollback(root, item):
+    path = item["path"]
+    if "from" not in item:
+        if matches(root, path, item["before"]) or matches(root, path, item["after"]):
+            return
+    else:
+        source = relative_path(item["from"])
+        target = relative_path(path)
+        siblings = case_siblings(root, path)
+        backup = rename_backup(item)
+        if (
+            siblings == {source.name}
+            and matches(root, item["from"], item["before"])
+            and matches(root, backup.as_posix(), None)
+        ):
+            return
+        if matches(root, backup.as_posix(), item["before"]) and (
+            not siblings or (siblings == {target.name} and matches(root, path, item["after"]))
+        ):
+            return
+    raise ValueError(f"Unexpected local change prevents recovery: {path}")
+
+
+def rollback_action(root, item):
+    temporary = journal_temporary(root, item)
+    if temporary is not None:
+        temporary.unlink(missing_ok=True)
+    path = item["path"]
+    if "from" in item:
+        backup = rename_backup(item)
+        if matches(root, backup.as_posix(), None):
+            return
+        if case_siblings(root, path):
+            checked_path(root, relative_path(path).parts).unlink()
+        (root / backup).rename(checked_path(root, relative_path(item["from"]).parts))
+    elif matches(root, path, item["after"]):
+        replace_file(root, path, item["before"], temporary=temporary)
 
 
 def recover(root, journal):
@@ -324,22 +549,41 @@ def recover(root, journal):
         return
     record = json.loads(journal.read_bytes())
     if record["state"] == "pending":
-        for item in record["actions"]:
-            if file_state(root, item["path"]) not in (item["before"], item["after"]):
-                raise ValueError(f"Unexpected local change prevents recovery: {item['path']}")
-        for item in reversed(record["actions"]):
-            if file_state(root, item["path"]) == item["after"]:
-                replace_file(root, item["path"], item["before"])
-    elif record["state"] != "complete":
+        actions = record["actions"]
+        # Older journals list prospective directories, without proof of creation.
+        directories = {
+            relative_path(name): identity
+            for name, identity in record.get("createdDirectories", {}).items()
+        }
+        if not directories.keys() <= parent_directories(actions):
+            raise ValueError("Invalid directories in update journal")
+        for item in actions:
+            check_rollback(root, item)
+        for item in reversed(actions):
+            rollback_action(root, item)
+        for parent in sorted(directories, key=lambda path: (-len(path.parts), path)):
+            try:
+                path = checked_path(root, parent.parts)
+                identity = directories[parent]
+                if identity == directory_identity(path) and identity[1]:
+                    path.rmdir()
+            except FileNotFoundError:
+                continue
+            except OSError as error:
+                if error.errno not in {errno.ENOTEMPTY, errno.EEXIST}:
+                    raise
+    elif record["state"] == "complete":
+        retire_rename_backups(root, record.get("actions", ()))
+    else:
         raise ValueError("Unsupported update journal")
     journal.unlink()
 
 
-def require_ignored(root, *paths):
+def require_ignored(root, *paths, git_options=()):
     """Refuse to write updater output that would appear in the Git worktree."""
     for path in paths:
         try:
-            git(root, "check-ignore", "--quiet", "--", path)
+            git(root, *git_options, "check-ignore", "--quiet", "--", path)
         except subprocess.CalledProcessError as error:
             if error.returncode != 1:
                 raise
@@ -349,8 +593,51 @@ def require_ignored(root, *paths):
             ) from error
 
 
+def verify_future_ignores(root, plan, scratch, paths):
+    """Test planned .gitignore changes with the repository's original Git settings."""
+    rules = {
+        path: state
+        for path, state in planned_states(plan["actions"]).items()
+        if PurePosixPath(path).name == ".gitignore"
+    }
+    if not rules:
+        return
+    directory = scratch / "ignore-preview"
+    directory.mkdir()
+    for relative in {
+        (parent / ".gitignore").as_posix()
+        for path in paths
+        for parent in PurePosixPath(path).parents
+    }:
+        if relative in rules:
+            state = rules[relative]
+            content = data(state) if state is not None else None
+        else:
+            original = checked_path(root, PurePosixPath(relative).parts)
+            content = original.read_bytes() if original.is_file() else None
+        if content is not None:
+            copy = directory / relative
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            copy.write_bytes(content)
+    git_dir = os.fsdecode(git(root, "rev-parse", "--absolute-git-dir").rstrip())
+    try:
+        require_ignored(
+            directory, *paths, git_options=("--git-dir", git_dir, "--work-tree", str(directory))
+        )
+    except ValueError as error:
+        plan["conflicts"].append({"path": ".gitignore", "reason": f"Planned ignore rules: {error}"})
+
+
 def report_path(root, run_id):
     return checked_path(root, ("reports", "template-update", run_id, "report.md"))
+
+
+def describe_action(item):
+    path = item["path"]
+    if "from" in item:
+        return f"- Rename `{item['from']}` → `{path}`"
+    verb = "Add" if item["before"] is None else "Remove" if item["after"] is None else "Update"
+    return f"- {verb} `{path}`"
 
 
 def report(root, run_id, command, message, plan=None):
@@ -363,12 +650,19 @@ def report(root, run_id, command, message, plan=None):
             "",
             "## Files",
             "",
-            *(f"- `{item['path']}`" for item in plan["actions"]),
+            *(describe_action(item) for item in plan["actions"]),
             "",
             "## Conflicts",
             "",
             *(f"- `{item['path']}` — {item['reason']}" for item in plan["conflicts"]),
         ]
+        if plan["removed_fields"]:
+            lines += [
+                "",
+                "## Legacy fields removed from templates.json",
+                "",
+                *(f"- `{name}`" for name in plan["removed_fields"]),
+            ]
     atomic_write(path, ("\n".join(lines) + "\n").encode())
     print(path)
 
@@ -417,25 +711,28 @@ def main(argv=None):
             return 0
         scratch = checked_path(root, (".tmp", "template-update", run_id))
         plan_path = scratch / "plan.json"
-        require_ignored(
-            root,
+        output_paths = (
             scratch.relative_to(root).as_posix() + "/",
             plan_path.relative_to(root).as_posix(),
             report_path(root, run_id).relative_to(root).as_posix(),
         )
+        require_ignored(root, *output_paths)
         report_allowed = True
         if command == "plan":
             target = version(args.to)
             scratch.mkdir(parents=True)
             with tempfile.TemporaryDirectory(prefix="", dir=scratch) as render_dir:
                 plan = prepare_plan(root, target, Path(render_dir))
-            atomic_write(
-                plan_path, encoded({"target": plan["target"], "identity": plan["identity"]})
-            )
+                verify_future_ignores(root, plan, Path(render_dir), output_paths)
+            atomic_write(plan_path, encoded(plan), private=True)
             print(plan_path)
             report(root, run_id, command, "FAIL" if plan["conflicts"] else "PASS", plan)
             return 2 if plan["conflicts"] else 0
         saved = json.loads(args.plan.read_bytes())
+        if not isinstance(saved, dict) or saved.get("schemaVersion") != PLAN_SCHEMA:
+            raise ValueError("Unsupported update plan format; run plan again")
+        if saved.get("project") != str(root):
+            raise ValueError("Plan belongs to a different project; run plan again")
         with transaction(root) as journal:
             if journal.exists():
                 raise ValueError("An interrupted update requires recover")
@@ -444,12 +741,16 @@ def main(argv=None):
             scratch.mkdir(parents=True)
             with tempfile.TemporaryDirectory(prefix="", dir=scratch) as render_dir:
                 plan = prepare_plan(root, version(saved["target"]), Path(render_dir))
-            if plan["identity"] != saved["identity"] or plan["conflicts"]:
+                verify_future_ignores(root, plan, Path(render_dir), output_paths)
+            if plan != saved or plan["conflicts"]:
                 raise ValueError("Plan is stale or has conflicts; run plan again")
             if git(root, "status", "--porcelain", "--untracked-files=all"):
                 raise ValueError("The Git worktree or index changed while applying")
             apply_actions(root, journal, plan["actions"])
-        report(root, run_id, command, "PASS", plan)
+        try:
+            report(root, run_id, command, "PASS", plan)
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            print(f"Update completed; could not write its report: {error}", file=sys.stderr)
         return 0
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
         if report_allowed:

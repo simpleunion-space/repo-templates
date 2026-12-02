@@ -1,8 +1,8 @@
-FROM python:{{PYTHON_VERSION}}-slim
+FROM python:{{PYTHON_VERSION}}-slim-bookworm
 
 WORKDIR /workspace
 ENV PYTHONUNBUFFERED=1
-COPY src /workspace/src
+{{PYTHON_RUNTIME_API_COPY}}
 COPY tools/scripts/install_runtime.py /workspace/install_runtime.py
 RUN {{PYTHON_INSTALL_API_ARGS}}
 CMD ["python", "-m", "{{PYTHON_PACKAGE}}_api"]

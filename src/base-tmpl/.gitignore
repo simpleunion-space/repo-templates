@@ -13,13 +13,14 @@ Desktop.ini
 .opencode/
 
 # Local configuration and secrets
-.env
-.env.*
+.[eE][nN][vV]
+.[eE][nN][vV].*
 !.env.example
-*.key
-*.pem
-*.p12
-*.pfx
+*.[kK][eE][yY]
+*.[pP][eE][mM]
+*.[pP]12
+*.[pP][fF][xX]
+*.[uU][lL][fF]
 
 # Local output
 .cache/
@@ -30,3 +31,5 @@ Desktop.ini
 /coverage/
 /builds/
 /reports/
+__pycache__/
+*.py[cod]

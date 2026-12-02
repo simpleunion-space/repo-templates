@@ -48,11 +48,10 @@ repo-template/
 ├── .gitignore, .dockerignore, .editorconfig, .gitattributes, .yamllint  # настройки Git, Docker, редактора и YAML
 ├── .github/{workflows/,ISSUE_TEMPLATE/,PULL_REQUEST_TEMPLATE.md}  # публикация релизов, формы Issue и PR
 ├── docs/  # архитектура, инструкции и конфигурация Jekyll
-├── maintainers/  # выпуск каталога и настройка площадок
 ├── make/{Makefile,common.mk}  # цели каталога и общая обвязка
 ├── src/<profile>-tmpl/  # исходники описанных ниже профилей
 ├── tests/  # регрессии генерации, обновления, сборки и профилей
-├── tools/{generators/,build_catalog.py}  # генерация, SemVer-обновление и архив
+├── tools/{generators/,build_catalog.py,catalog-files.txt}  # генерация, обновление и snapshot
 ├── tools/docker/{Dockerfile,verify.yaml,build.yaml,tests.yaml,compose.yaml}  # контейнеры и задачи каталога
 └── tools/scripts/  # контейнеры, проверки, сборка, тесты и релиз
 ```
@@ -74,7 +73,7 @@ repo-template/
 ├── make/{Makefile,common.mk}  # публичные цели и их реализация
 ├── {src,tests}/.gitkeep  # пустые каталоги до появления исходников и тестов
 ├── tools/docker/{Dockerfile,verify.yaml,tests.yaml}  # образ и задачи базовых проверок
-├── tools/scripts/{verify_template,verify,tests,run_compose}.py  # локальная проверка, базовые тесты и отчёты
+├── tools/scripts/{verify_template,template_receipt,template_paths,verify,tests,run_unit_tests,run_compose,build_output}.py  # контракт, задачи и публикация сборок
 └── tools/coverage/gate.py  # пороги покрытия Cobertura
 ```
 
@@ -159,12 +158,14 @@ net-unity ← net
 ├── .gitignore, <name>.code-workspace  # рабочая область Unity
 ├── src/<name>/Assets/<name>/{Editor/,Runtime/,Scenes/,Tests/}  # сборщик Editor, код, стартовая сцена и EditMode-тест
 ├── src/<name>/{Packages/manifest.json,ProjectSettings/ProjectVersion.txt}  # зависимости и версия Editor
-├── tests/<name>/unity-runner.json  # настройки тестового запуска
-├── tools/docker/{verify,build,tests}.yaml  # дополнительные Compose-сервисы Unity
-└── tools/scripts/{verify-unity,build-unity,tests-unity,verify-unity-results,compose_environment,run-unity,unity_project}.py  # проверки, поиск и активация лицензии, изоляция проекта
+├── tests/<name>/unity-runner.json  # режим тестов и сцена сборки
+├── tools/docker/verify.yaml  # структурная проверка Unity
+└── tools/scripts/{native_tasks,unity_project,verify-unity,verify-unity-results}.py  # Unity CLI и проверки
 ```
 
 Исключает `src/.gitkeep`, `tests/.gitkeep`.
+
+Unity сохраняет результаты и журналы в `.tmp/unity/<run>/<name>/` и `.tmp/unity-build/<run>/<name>/`. Идентификатор запуска совпадает с каталогом Markdown-отчёта Make.
 
 ### `python`
 
@@ -177,12 +178,14 @@ python ← base
 └── tools/coverage/{.coveragerc,policy.json,gate.py,run.py,pytest_plugin.py}  # параметры и проверка покрытия pytest
 ```
 
+`README.md` каждого пакета используется в его метаданных. `README_EN.md` поставляется для английской документации и является опциональным.
+
 ### `python-library`
 
 ```text
 python-library ← python
 ├── docs/profiles/python-library*.md  # описание профиля
-├── src/library/{README_EN.md,pyproject.toml,src/<package>_library/__init__.py}  # пакет общей библиотеки
+├── src/library/{README.md,README_EN.md,pyproject.toml,src/<package>_library/__init__.py}  # пакет общей библиотеки
 └── tests/library/test_library.py  # тест библиотеки
 ```
 
@@ -193,7 +196,7 @@ python-library ← python
 ```text
 python-cliapp ← python
 ├── docs/profiles/python-cliapp*.md  # описание профиля
-├── src/cliapp/{README_EN.md,pyproject.toml,src/<package>_cli/}  # пакет и точка входа Typer
+├── src/cliapp/{README.md,README_EN.md,pyproject.toml,src/<package>_cli/}  # пакет и точка входа Typer
 └── tests/cliapp/test_cliapp.py  # тест команды
 ```
 
@@ -204,7 +207,7 @@ python-cliapp ← python
 ```text
 python-apiapp ← python
 ├── docs/profiles/python-apiapp*.md  # описание профиля
-├── src/apiapp/{README_EN.md,pyproject.toml,src/<package>_api/}  # пакет Django REST API, настройки и маршруты
+├── src/apiapp/{README.md,README_EN.md,pyproject.toml,src/<package>_api/}  # пакет Django REST API, настройки и маршруты
 ├── tests/apiapp/test_apiapp.py  # тест маршрута API
 └── tools/docker/{Dockerfile.api,compose.yaml}  # runtime-образ и Compose-сервис API
 ```
@@ -216,7 +219,7 @@ python-apiapp ← python
 ```text
 python-webapp ← python
 ├── docs/profiles/python-webapp*.md  # описание профиля
-├── src/webapp/{README_EN.md,pyproject.toml,src/<package>_web/}  # Django Web, маршруты и HTML-шаблон
+├── src/webapp/{README.md,README_EN.md,pyproject.toml,src/<package>_web/}  # Django Web, маршруты и HTML-шаблон
 ├── tests/webapp/test_webapp.py  # тест HTML-ответа
 └── tools/docker/{Dockerfile.web,compose.yaml}  # runtime-образ и Compose-сервис Web
 ```
@@ -228,7 +231,7 @@ python-webapp ← python
 ```text
 python-workerapp ← python
 ├── docs/profiles/python-workerapp*.md  # описание профиля
-├── src/workerapp/{README_EN.md,pyproject.toml,src/<package>_worker/}  # пакет и фоновый цикл
+├── src/workerapp/{README.md,README_EN.md,pyproject.toml,src/<package>_worker/}  # пакет и фоновый цикл
 ├── tests/workerapp/test_workerapp.py  # тест завершения
 └── tools/docker/{Dockerfile.worker,compose.yaml}  # runtime-образ и Compose-сервис Worker
 ```
@@ -239,7 +242,7 @@ python-workerapp ← python
 
 ```text
 mkdocs-site ← base
-├── mkdocs.yml, requirements.txt, .dockerignore, src/site/{index.md,index_EN.md}  # параметры и страницы сайта
+├── mkdocs.yml, requirements.txt, .dockerignore, src/site/{index.md,index_EN.md}  # параметры и страницы, английская опциональна вместе с навигацией
 ├── docs/{make-contract*,profile*}.md, tests/test_site.py  # руководство и тест строгой сборки
 ├── tools/docker/{Dockerfile,Dockerfile.runtime,verify.yaml,build.yaml,tests.yaml,compose.yaml}  # сборочный образ и preview на Nginx
 └── tools/scripts/{verify,build,tests}.py  # проверка структуры, сборка сайта и тесты
@@ -296,10 +299,10 @@ salt ← iac-base
 
 .NET- и Python-компоненты имеют отдельные каталоги в `src/` и `tests/`; `builds/<component>/<config>` появляется при сборке компонента. `net` и `python` без дочерних профилей остаются основами без проектов. MkDocs проверяет структуру сайта, Ansible и Salt запускают Python unit-тесты вместе с линтерами и не выполняют операции над инфраструктурой.
 
-Runtime Compose собирается из service fragments всех выбранных профилей. .NET API, Web и Worker входят в один стек; для Unity генератор добавляет отдельные verify/build/tests services к общим .NET-задачам. Python API, Web и Worker также собираются в один стек, где каждый сервис запускает свой компонент. API и Web публикуют `/health`, Worker проверяет жизнь процесса. Django-заготовки не содержат моделей и миграций и не используют внешнюю базу данных. MkDocs поставляет отдельный preview на Nginx. CLI, библиотеки, Avalonia и IaC не получают фиктивный runtime Compose; GUI Avalonia запускается на хосте.
+Runtime Compose собирается из service fragments выбранных профилей. .NET API, Web и Worker входят в один стек. Для Unity Compose выполняет структурный `verify`, а Make вызывает Unity CLI на хосте для сборки и EditMode. Python API, Web и Worker также собираются в один стек, где каждый сервис запускает свой компонент. API и Web публикуют `/health`, Worker проверяет жизнь процесса. Django-заготовки не содержат моделей и миграций и не используют внешнюю базу данных. MkDocs поставляет отдельный preview на Nginx. CLI, библиотеки, Avalonia и IaC не получают фиктивный runtime Compose; GUI Avalonia запускается на хосте.
 
 Compose-файлы шаблонов используют `PROJECT_SLUG` как имя проекта по умолчанию. Репозитории с одинаковым slug можно изолировать через `COMPOSE_PROJECT_NAME` или параметр `docker compose -p`.
 
 `base-tmpl` задаёт общие цели Make. Профильные `verify.py`, `build.py` и `tests.py` обрабатывают созданные компоненты. `build` применяется при наличии профильного Compose-файла или файла, заданного через `BUILD_COMPOSE_FILE`. Для `verify`, `build` и `tests` общий раннер запускает сервисы и пишет отчёт. `up/down` вызывают Compose напрямую. `.github`, `.gitverse`, Jekyll-документация и расширенная инфраструктура Compose относятся к каталогу шаблонов. [Назначения Python-инструментов](../tools/)
 
-Русская документация обязательна, английская необязательна. Unity-контейнеры используют совместимый образ Editor и Unity Personal. Путь к ULF можно указать через `UNITY_LICENSE_FILE`. Нативные сборки Unity выполняет установленный Editor. Для iOS нужны macOS и Xcode.
+Русская документация обязательна, английская необязательна. Unity CLI использует установленный Editor с активированной локальной лицензией и получает ключи сервисной учётной записи из окружения. Для iOS нужны macOS и Xcode.

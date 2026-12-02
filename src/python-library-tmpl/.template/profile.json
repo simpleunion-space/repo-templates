@@ -28,6 +28,11 @@
       "status": "required"
     },
     {
+      "path": "src/library/README.md",
+      "kind": "file",
+      "status": "required"
+    },
+    {
       "path": "src/library/pyproject.toml",
       "kind": "file",
       "status": "required"

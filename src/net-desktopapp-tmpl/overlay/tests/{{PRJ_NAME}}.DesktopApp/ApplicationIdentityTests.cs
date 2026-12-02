@@ -13,6 +13,6 @@ public sealed class ApplicationIdentityTests
     [Fact]
     public void NameUsesTheCoreProjectName()
     {
-        Assert.Equal("{{PRJ_NAME}}", DesktopApp.ApplicationIdentity.Name);
+        Assert.Equal("{{PRJ_NAME}}", global::{{PRJ_NAME}}.DesktopApp.ApplicationIdentity.Name);
     }
 }

@@ -9,6 +9,5 @@ if __name__ == "__main__":
     for name in ("src/states", "src/pillar"):
         if not Path(name).is_dir():
             raise SystemExit(f"Required Salt directory is missing: {name}")
-    for name in ("tests/.gitkeep", ".salt-lint"):
-        if not Path(name).is_file():
-            raise SystemExit(f"Required Salt file is missing: {name}")
+    if not Path(".salt-lint").is_file():
+        raise SystemExit("Required Salt file is missing: .salt-lint")

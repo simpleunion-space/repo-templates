@@ -4,38 +4,47 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import mkdtemp
 
 
 def main():
-    scratch = Path(os.environ.get("TMPDIR", ".tmp"))
+    scratch = Path(".tmp")
     scratch.mkdir(exist_ok=True)
-    with TemporaryDirectory(dir=scratch, prefix="roadmap-coverage-") as temporary:
-        run_dir = Path(temporary).resolve()
-        report = str(run_dir / "coverage.json")
-        env = {**os.environ, "COVERAGE_FILE": str(run_dir / ".coverage")}
-        commands = [
-            [
-                "-m",
-                "coverage",
-                "run",
-                "--branch",
-                "--include=*/tools/scripts/check-roadmap.py",
-                "-m",
-                "unittest",
-                "discover",
-                "-s",
-                "tests",
-                "-p",
-                "test_*.py",
-            ],
-            ["-m", "coverage", "report", "-m"],
-            ["-m", "coverage", "json", "-o", report],
-            ["tools/scripts/check_coverage.py", report],
-            ["tools/scripts/check-roadmap.py"],
-        ]
+    run_dir = Path(mkdtemp(dir=scratch, prefix="roadmap-coverage-"))
+    report = str(run_dir / "coverage.json")
+    env = {**os.environ, "COVERAGE_FILE": str(run_dir / ".coverage")}
+    commands = [
+        [
+            "-m",
+            "coverage",
+            "run",
+            "--branch",
+            "--include=*/tools/scripts/check-roadmap.py",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "tests",
+            "-p",
+            "test_*.py",
+        ],
+        ["-m", "coverage", "report", "-m"],
+        ["-m", "coverage", "json", "-o", report],
+        ["tools/scripts/check_coverage.py", report],
+        ["tools/scripts/check-roadmap.py"],
+    ]
+    print(f"Roadmap test evidence: {run_dir}", flush=True)
+    with (run_dir / "check.log").open("w", encoding="utf-8") as log:
         for command in commands:
-            result = subprocess.run([sys.executable, *command], env=env, check=False)
+            log.write("+ " + " ".join(command) + "\n")
+            result = subprocess.run(
+                [sys.executable, *command], env=env, check=False,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                encoding="utf-8", errors="replace",
+            )
+            print(result.stdout, end="", flush=True)
+            log.write(result.stdout)
+            log.flush()
             if result.returncode:
                 return result.returncode
     return 0

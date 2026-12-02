@@ -10,8 +10,9 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = "coverlet.console.6.0.4.nupkg"
 
 DOCKERFILE = """\
-FROM mcr.microsoft.com/dotnet/sdk:10.0
-RUN apt-get update && apt-get install -y --no-install-recommends python3 git && rm -rf /var/lib/apt/lists/*
+FROM mcr.microsoft.com/dotnet/sdk:10.0-noble
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3=3.12.3-0ubuntu2.1 git=1:2.43.0-1ubuntu7.5 && rm -rf /var/lib/apt/lists/*
 COPY feed /opt/coverlet-feed
 COPY NuGet.Config /opt/coverlet-feed/NuGet.Config
 RUN dotnet tool install coverlet.console --tool-path /opt/coverage-tools --version 6.0.4 --configfile /opt/coverlet-feed/NuGet.Config

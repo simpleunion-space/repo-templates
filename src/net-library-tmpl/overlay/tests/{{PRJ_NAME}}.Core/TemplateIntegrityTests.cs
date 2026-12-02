@@ -13,6 +13,6 @@ public sealed class TemplateIntegrityTests
     [Fact]
     public void ProjectNameIsConfigured()
     {
-        Assert.Equal("{{PRJ_NAME}}", Core.TemplateMarker.ProjectName);
+        Assert.Equal("{{PRJ_NAME}}", global::{{PRJ_NAME}}.Core.TemplateMarker.ProjectName);
     }
 }

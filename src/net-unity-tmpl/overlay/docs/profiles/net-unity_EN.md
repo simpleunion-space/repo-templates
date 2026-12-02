@@ -1,36 +1,32 @@
-# `net-unity` Profile
+# `net-unity` profile
 
-`net-unity` adds a C# Unity client with Runtime and EditMode assembly definitions under `src/{{PRJ_NAME}}`. It inherits the `net` foundation and can be combined with any .NET component. `net-library` is not automatically referenced by Unity. `tests/{{PRJ_NAME}}` contains test-runner settings in `unity-runner.json`; `builds/{{PRJ_NAME}}/<config>` is created when build artifacts are produced.
+The profile adds a C# Unity project under `src/{{PRJ_NAME}}` with a bootstrap scene, runtime code, and an EditMode test. `ProjectSettings/ProjectVersion.txt` sets the Editor version. `tests/{{PRJ_NAME}}/unity-runner.json` sets the test mode and the build scene path under `Assets/`. This profile can be combined with other .NET components. Add an explicit reference when Unity needs a `net-library` component.
 
-There are two execution paths.
+## Setup
 
-- **Container.** For Unity `6000.3.28f1`, Compose defaults to `unityci/editor:ubuntu-6000.3.28f1-linux-il2cpp-3` and the `linux64` target. Set `UNITY_EDITOR_IMAGE` for a different Unity version or a different compatible image. Set `UNITY_BUILD_TARGET` to select another target. Run `make -f make/Makefile build CONFIG=Debug` and `make -f make/Makefile tests` from the repository root.
-- **Native:** open `src/{{PRJ_NAME}}` in an installed Unity Editor or use its batch mode for tests and builds on platforms whose modules are installed. iOS requires macOS, Xcode, and iOS Build Support. Android and other platforms also require their Unity modules and SDKs.
+1. Install Unity CLI version `1.0.1` or later and the Editor version declared by the project. Use `unity self-update --target 1.0.1` to select a version through the CLI updater. If a package manager installed the CLI, select the version there. Install the build support module for the intended platform. [Install a Unity CLI version](https://docs.unity.com/en-us/unity-cli/use-unity-cli#install-a-specific-unity-cli-version)
+2. Activate Unity Personal on the host through Unity Hub. The service account authenticates the CLI with Unity Cloud. The local license allows the Editor to run. [Unity CLI accounts and licenses](https://docs.unity.com/en-us/unity-cli/reference/accounts-licenses-cloud-commands)
+3. Set the [Unity service-account](https://docs.unity.com/en-us/unity-cli/use-unity-cli#sign-in-as-a-service-account) keys in the process environment or the local Git-ignored `.env`.
 
-[Unity Personal activation in GameCI](https://game.ci/docs/github/activation/)
-
-Activate Unity Personal in Unity Hub. Set `UNITY_EMAIL` and `UNITY_PASSWORD` in the local session before running Make. On Windows, enter the credentials with `Get-Credential` and set the environment variables. Clear them when the run ends.
-
-```powershell
-$unityCredential = Get-Credential -Message 'Unity ID'
-$env:UNITY_EMAIL = $unityCredential.UserName
-$env:UNITY_PASSWORD = $unityCredential.GetNetworkCredential().Password
+```dotenv
+UNITY_SERVICE_ACCOUNT_ID=key_id
+UNITY_SERVICE_ACCOUNT_SECRET=key_secret
 ```
 
-Make finds the ULF on the host in this order.
+The process environment takes precedence over `.env`. Values can be unquoted, single-quoted, or double-quoted. Set container check variables separately in the process environment.
 
-1. `UNITY_LICENSE_FILE` is an absolute path or a path relative to the repository root. For example, use `$env:UNITY_LICENSE_FILE = 'C:\Licenses\Unity_lic.ulf'` in PowerShell. A read error for this file stops the command.
-2. `UNITY_LICENSE` supplies the ULF contents through the environment.
-3. Unity's standard file location for the current OS.
+To share one file across projects, run `make -f make/Makefile tests UNITY_ENV_FILE="path to .env"`. Use an absolute path or a path relative to the project root. Unity builds use the same setting.
 
-| OS | Unity Personal ULF |
-| --- | --- |
-| Windows | `%PROGRAMDATA%\Unity\Unity_lic.ulf`, `%LOCALAPPDATA%\VirtualStore\ProgramData\Unity\Unity_lic.ulf` |
-| Linux | `~/.local/share/unity3d/Unity/Unity_lic.ulf` |
-| macOS | `/Library/Application Support/Unity/Unity_lic.ulf` |
+## Commands
 
-Builds and tests run against temporary copies of the Unity project. The Linux Player under `builds/{{PRJ_NAME}}/debug/linux64/` has the `.x86_64` extension. The runner activates and returns the license inside a container with `python3` and `unity-editor`. Sanitized logs and fresh XML persist in `.tmp/unity-build/{{PRJ_NAME}}/` and `.tmp/unity/{{PRJ_NAME}}/`. The XML must include at least one test, and every test must pass.
+```text
+make -f make/Makefile verify
+make -f make/Makefile build CONFIG=Debug
+make -f make/Makefile tests
+```
 
-The editor version is pinned in `src/{{PRJ_NAME}}/ProjectSettings/ProjectVersion.txt`.
+`verify` checks the layout, package manifest, Editor version, and selected build scene with Compose. Make checks the CLI version and runs `unity build` or `unity test` against a temporary project copy on the host. The copy excludes root-level Unity caches and rejects symbolic links and junctions. Resolve `file:` paths relative to `Packages/` and keep their files or directories inside the copy. Compose runs tasks for ordinary .NET projects in the solution. Make records a shared Markdown report.
 
-The workspace recommends `ms-dotnettools.csdevkit` and `Unity.unity-debug`; it does not provide a Unity license or start the editor automatically.
+The default build target is `linux64`. Set `UNITY_BUILD_TARGET` in the process environment to select another target. Use `UNITY_CLI` or `UNITY_EDITOR_PATH` to override the path to the CLI or Editor. `CONFIG=Debug` enables Development Build.
+
+The Linux Player artifacts go to `builds/{{PRJ_NAME}}/debug/linux64/`. Publishing the build requires a nonempty `.x86_64` executable and the `{{PRJ_NAME}}_Data/` directory. Sanitized build logs go to `.tmp/unity-build/<run-id>/{{PRJ_NAME}}/`. The test log and NUnit XML go to `.tmp/unity/<run-id>/{{PRJ_NAME}}/`. Validation requires a nonempty report from the current invocation with every test passing. Use a separate Unity Code Coverage configuration for Unity coverage.

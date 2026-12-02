@@ -33,6 +33,11 @@
       "status": "required"
     },
     {
+      "path": "src/webapp/README.md",
+      "kind": "file",
+      "status": "required"
+    },
+    {
       "path": "src/webapp/pyproject.toml",
       "kind": "file",
       "status": "required"

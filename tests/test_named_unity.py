@@ -1,7 +1,5 @@
 """Exercise isolation and editor invocation for repeated named Unity projects."""
 
-import base64
-import importlib.util
 import json
 import os
 import re
@@ -9,37 +7,72 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import patch
 
 from tools.generators import generate_repository, named
 from tools.generators.manifest import DEFAULT_VERSIONS
 
 ROOT = Path(__file__).resolve().parents[1]
-UNITY_SCRIPTS = ROOT / "src/net-unity-tmpl/overlay/tools/scripts"
 COMPONENTS = [("net-unity", "Client"), ("net-apiapp", "Api"), ("net-unity", "Game")]
 
-EDITOR = """\
+CLI = """\
 #!/usr/bin/env python3
 import os
 import sys
+import time
 from pathlib import Path
 
 args = sys.argv[1:]
-print(*args, sep="\\n")
-print("OUTPUT=" + os.getenv("UNITY_BUILD_OUTPUT", ""))
-project = Path(args[args.index("-projectPath") + 1])
-assert not (project / "Library").exists()
-(project / "editor-wrote-here").touch()
-if "-runTests" not in args:
+if args == ["--version"]:
+    assert "UNITY_SERVICE_ACCOUNT_ID" not in os.environ
+    assert "UNITY_SERVICE_ACCOUNT_SECRET" not in os.environ
+    print(os.getenv("STUB_CLI_VERSION", "1.0.1"))
     sys.exit(0)
-if "-quit" in args:
-    sys.exit(97)
+print(*args, sep="\\n")
+assert "--non-interactive" in args
+assert os.getenv("UNITY_SERVICE_ACCOUNT_ID") == "fixture-identity"
+secret = os.environ["UNITY_SERVICE_ACCOUNT_SECRET"]
+assert secret == "fixture-secret<&>"
+print(secret)
+project = Path(args[1])
+assert not (project / "Library").exists()
+assert not (project / "Builds").exists()
+assert (project / "Assets/Library/fixture.txt").is_file()
+(project / "editor-wrote-here").touch()
 mode = os.getenv("STUB_RESULT", "pass")
+if args[0] == "build":
+    assert "--args=-nographics" not in args
+    assert "--no-provenance" in args
+    assert args[args.index("--output") + 1] == os.environ["UNITY_BUILD_OUTPUT"]
+    assert (project / os.environ["UNITY_BUILD_SCENE"]).is_file()
+    Path(args[args.index("--log-file") + 1]).write_text(secret, encoding="utf-8")
+    output = Path(os.environ["UNITY_BUILD_OUTPUT"])
+    output.write_text("" if mode == "empty-player" else mode, encoding="utf-8")
+    if mode != "missing-player-data":
+        data = output.with_name(f"{output.stem}_Data")
+        data.mkdir()
+        (data / "globalgamemanagers").write_text("fixture", encoding="utf-8")
+    if mode == "nonzero":
+        sys.exit(7)
+    sys.exit(0)
+assert args[0] == "test"
+assert args[args.index("--mode") + 1] == "EditMode"
+assert args[args.index("--report-format") + 1] == "nunit"
+if marker := os.getenv("STUB_RACE"):
+    race = Path(marker)
+    if mode == "missing":
+        (race / "waiting").touch()
+        wait_for = race / "finished"
+    else:
+        wait_for = race / "waiting"
+    deadline = time.monotonic() + 10
+    while not wait_for.is_file():
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
 if mode in {"missing", "nonzero"}:
     sys.exit(7 if mode == "nonzero" else 0)
-passed_case = '<test-case result="Passed"/>'
+passed_case = '<test-case result="Passed"><output>fixture-secret&lt;&amp;&gt;</output></test-case>'
 failed_case = '<test-case result="Failed"/>'
 skipped_case = '<test-case result="Skipped"/>'
 def report(result="Passed", total=1, passed=1, failed=0, skipped=0, cases=passed_case):
@@ -56,92 +89,31 @@ outputs = {
     "casefailed": report(cases=failed_case),
     "mismatch": report(cases=""),
 }
-results = Path(args[args.index("-testResults") + 1])
+results = Path(args[args.index("--output") + 1])
 results.write_text(outputs[mode], encoding="utf-8")
 """
 
 
-def load_script(name):
-    spec = importlib.util.spec_from_file_location(name, UNITY_SCRIPTS / f"{name}.py")
-    module = importlib.util.module_from_spec(spec)
-    with patch.object(sys, "path", [str(UNITY_SCRIPTS), *sys.path]):
-        spec.loader.exec_module(module)
-    return module
+DOCKER = """\
+#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
 
-
-class UnityLicenseTests(unittest.TestCase):
-    def test_editor_override_is_used_for_activation_and_return(self):
-        runner = load_script("run-unity")
-        result = SimpleNamespace(returncode=0, stdout="")
-        with (
-            patch.dict(os.environ, {"UNITY_EXECUTABLE": "/fake/Editor With Spaces"}),
-            patch.object(runner.Path, "is_file", return_value=False),
-            patch.object(runner, "license_command", return_value=result) as command,
-        ):
-            runner.activate(Path("fixture"), "email", "password", "token")
-            self.assertEqual(0, runner.release(Path("fixture"), "email", "password"))
-            for call in command.call_args_list:
-                self.assertEqual(["/fake/Editor With Spaces", "-batchmode"], call.args[0][:2])
-
-    def test_host_lookup_precedence_and_unicode_path(self):
-        host = load_script("compose_environment")
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as tmp:
-            default = Path(tmp) / "Unity_lic.ulf"
-            default.write_text("default", encoding="utf-8")
-            custom = Path(tmp) / "лицензия Unity.ulf"
-            custom.write_text("custom", encoding="utf-8-sig")
-            with patch.object(host, "standard_license_paths", return_value=[default]):
-                self.assertEqual("default", host.license_contents({}))
-                self.assertEqual("from env", host.license_contents({"UNITY_LICENSE": "from env"}))
-                env = {"UNITY_LICENSE_FILE": str(custom), "UNITY_LICENSE": "from env"}
-                self.assertEqual("custom", host.license_contents(env))
-                relative = custom.relative_to(Path.cwd())
-                self.assertEqual(
-                    "custom", host.license_contents({"UNITY_LICENSE_FILE": str(relative)})
-                )
-                with self.assertRaisesRegex(ValueError, "Could not read Unity license file"):
-                    host.license_contents(
-                        {**env, "UNITY_LICENSE_FILE": str(custom.parent / "missing")}
-                    )
-            with (
-                patch.object(host, "standard_license_paths", return_value=[]),
-                self.assertRaisesRegex(ValueError, "was not found"),
-            ):
-                host.license_contents({})
-        self.assertEqual({}, host.for_service({"command": ["dotnet", "test"]}, {}))
-        service = {"command": ["python3", "tools/scripts/run-unity.py", "tests"]}
-        with self.assertRaisesRegex(ValueError, "UNITY_EMAIL"):
-            host.for_service(service, {"UNITY_LICENSE": "content"})
-        variables = {"UNITY_LICENSE": "content", "UNITY_EMAIL": "test", "UNITY_PASSWORD": "fixture"}
-        self.assertEqual(variables, host.for_service(service, variables))
-
-    def test_activation_validation_cleanup_and_exit_code(self):
-        runner = load_script("run-unity")
-        token = "FF-0000-1111-2222-3333-4444"
-        data = base64.b64encode(("::  " + token).encode()).decode()
-        ulf = f'<License><DeveloperData Value="{data}"/></License>'
-        env = {
-            "UNITY_LICENSE": ulf,
-            "UNITY_EMAIL": "fixture@example.invalid",
-            "UNITY_PASSWORD": "abc",
-        }
-        self.assertEqual((ulf, env["UNITY_EMAIL"], "abc", token), runner.credentials(env))
-        for invalid in ("", "<broken", '<License><DeveloperData Value="!"/></License>'):
-            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
-                runner.credentials({**env, "UNITY_LICENSE": invalid})
-        self.assertNotIn(token, runner.sanitized(f"test {token}", runner.credentials(env)))
-        with (
-            tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as tmp,
-            patch.object(runner, "isolated_machine_id"),
-            patch.object(runner, "activate") as activate,
-            patch.object(runner, "run_task", return_value=7) as run_task,
-            patch.object(runner, "release", return_value=2) as release,
-            patch.dict(os.environ, env),
-        ):
-            self.assertEqual(7, runner.main(["build", "Demo", "build-unity.py"], root=Path(tmp)))
-            activate.assert_called_once()
-            run_task.assert_called_once()
-            release.assert_called_once()
+args = sys.argv[1:]
+assert os.getenv("COMPOSE_DISABLE_ENV_FILE") == "1"
+assert "UNITY_SERVICE_ACCOUNT_ID" not in os.environ
+assert "UNITY_SERVICE_ACCOUNT_SECRET" not in os.environ
+assert "UNITY_ENV_FILE" not in os.environ
+assert "MAKEFLAGS" not in os.environ
+assert "MAKEOVERRIDES" not in os.environ
+with Path("docker-tasks.txt").open("a", encoding="utf-8") as stream:
+    stream.write(" ".join(args) + "\\n")
+if "config" in args:
+    service = Path(args[args.index("-f") + 1]).stem
+    print(json.dumps({"services": {service: {}}}))
+"""
 
 
 class UnityComponentsTest(unittest.TestCase):
@@ -156,16 +128,7 @@ class UnityComponentsTest(unittest.TestCase):
                 self.assertIn("m_EditorVersion: 6000.3.28f1", version.read_text(encoding="utf-8"))
                 receipt = json.loads((repository / "templates.json").read_text(encoding="utf-8"))
                 self.assertEqual("6000.3.28f1", receipt["generation"]["versions"]["UnityVersion"])
-                for task in ("build", "tests"):
-                    compose = (repository / f"tools/docker/{task}.yaml").read_text(encoding="utf-8")
-                    self.assertIn(
-                        "${UNITY_EDITOR_IMAGE:-unityci/editor:ubuntu-6000.3.28f1-linux-il2cpp-3}",
-                        compose,
-                    )
-                self.assertIn(
-                    "${UNITY_BUILD_TARGET:-linux64}",
-                    (repository / "tools/docker/build.yaml").read_text(),
-                )
+                self.assertTrue((repository / "tools/scripts/native_tasks.py").is_file())
             other = parent / "overridden"
             named.generate(
                 "Demo",
@@ -173,9 +136,8 @@ class UnityComponentsTest(unittest.TestCase):
                 other,
                 DEFAULT_VERSIONS | {"UnityVersion": "6000.3.27f1"},
             )
-            for task in ("build", "tests"):
-                compose = (other / f"tools/docker/{task}.yaml").read_text(encoding="utf-8")
-                self.assertIn("${UNITY_EDITOR_IMAGE:?", compose)
+            version = other / "src/Game/ProjectSettings/ProjectVersion.txt"
+            self.assertIn("m_EditorVersion: 6000.3.27f1", version.read_text(encoding="utf-8"))
 
     def test_repeated_unity_guids_services_and_local_contract(self):
         with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as tmp:
@@ -209,11 +171,13 @@ class UnityComponentsTest(unittest.TestCase):
                     capture_output=True,
                 )
                 self.assertEqual(0, result.returncode, result.stderr)
-                for task in ("verify", "tests", "build"):
-                    text = (output / "tools/docker" / f"{task}.yaml").read_text()
-                    script = f"{task}-unity-{name.lower()}"
-                    self.assertIn(f"  {script}:\n", text)
-                    self.assertIn(f"{script}.py", text)
+                compose = (output / "tools/docker/verify.yaml").read_text(encoding="utf-8")
+                script = f"verify-unity-{name.lower()}"
+                self.assertIn(f"  {script}:\n", compose)
+                self.assertIn(f"{script}.py", compose)
+            for task in ("tests", "build"):
+                compose = (output / f"tools/docker/{task}.yaml").read_text(encoding="utf-8")
+                self.assertNotIn(f"{task}-unity", compose)
             self.assertFalse(sets[0] & sets[1])
             old = {
                 match.group(1)
@@ -226,53 +190,168 @@ class UnityComponentsTest(unittest.TestCase):
             receipt = json.loads((output / "templates.json").read_text(encoding="utf-8"))
             paths = {item["path"] for item in receipt["contract"]["pathRequirements"]}
             self.assertTrue(
-                {"tests/Client/unity-runner.json", "tests/Game/unity-runner.json"} <= paths
+                {
+                    "tests/Client/unity-runner.json",
+                    "tests/Game/unity-runner.json",
+                    "tools/scripts/native_tasks.py",
+                }
+                <= paths
             )
 
-    @unittest.skipIf(os.name == "nt", "the executable Python Editor fixture uses a POSIX shebang")
-    def test_python_runner_isolates_editor_and_refuses_bad_results(self):
+    def test_unity_verify_checks_the_package_manifest_editor_and_configured_scene(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+            output = Path(temporary) / "project"
+            generate_repository.build_tree(ROOT, ["net-unity"], "Demo", output, DEFAULT_VERSIONS)
+            documents = {
+                "src/Demo/Packages/manifest.json": "{}",
+                "src/Demo/ProjectSettings/ProjectVersion.txt": "m_EditorVersion: invalid",
+                "tests/Demo/unity-runner.json": '{"platform":"EditMode","scene":"../escape.unity"}',
+            }
+            for name, value in documents.items():
+                with self.subTest(path=name):
+                    file = output / name
+                    original = file.read_bytes()
+                    file.write_text(value, encoding="utf-8")
+                    verify = subprocess.run(
+                        [sys.executable, "tools/scripts/verify-unity.py"],
+                        cwd=output,
+                        check=False,
+                        capture_output=True,
+                    )
+                    self.assertNotEqual(verify.returncode, 0)
+                    file.write_bytes(original)
+            manifest = output / "src/Demo/Packages/manifest.json"
+            original = manifest.read_bytes()
+            package = output / "src/Demo/Local Package"
+            package.mkdir()
+            (package / "package.json").write_text(
+                '{"name":"example.local","version":"1.0.0"}', encoding="utf-8"
+            )
+            for reference, valid in (
+                ("file:../Local Package", True),
+                ("file:../../Local Package", False),
+                ("file:C:/Local Package", False),
+                ("file:/Local Package", False),
+                ("file:../Missing", False),
+            ):
+                with self.subTest(reference=reference):
+                    manifest.write_text(
+                        json.dumps({"dependencies": {"example.local": reference}}),
+                        encoding="utf-8",
+                    )
+                    verify = subprocess.run(
+                        [sys.executable, "tools/scripts/verify-unity.py"],
+                        cwd=output,
+                        check=False,
+                        capture_output=True,
+                    )
+                    self.assertEqual(valid, verify.returncode == 0, verify.stderr)
+            manifest.write_bytes(original)
+            (output / "src/Demo/Assets/Demo/Scenes/Bootstrap.unity").unlink()
+            verify = subprocess.run(
+                [sys.executable, "tools/scripts/verify-unity.py"],
+                cwd=output,
+                check=False,
+                capture_output=True,
+            )
+            self.assertNotEqual(verify.returncode, 0)
+            self.assertIn(b"Unity build scene", verify.stderr)
+
+    @unittest.skipIf(os.name == "nt", "the executable Python CLI fixture uses a POSIX shebang")
+    def test_make_runner_isolates_unity_cli_and_refuses_bad_results(self):
         with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as tmp:
             base = Path(tmp)
             output = base / "Проект с пробелом" / "result"
             named.generate("Demo", COMPONENTS, output)
-            runner = base / "unity-stub"
-            runner.write_text(EDITOR, encoding="utf-8")
+            unity_only = base / "unity-only"
+            named.generate("Demo", [("net-unity", "Game")], unity_only)
+            runner = base / "unity CLI"
+            runner.write_text(CLI, encoding="utf-8")
             runner.chmod(0o755)
+            docker = base / "docker"
+            docker.write_text(DOCKER, encoding="utf-8")
+            docker.chmod(0o755)
             env = dict(
                 os.environ,
-                UNITY_EXECUTABLE=str(runner),
+                PATH=f"{base}{os.pathsep}{os.environ['PATH']}",
+                UNITY_CLI=str(runner),
                 UNITY_BUILD_TARGET="linux64",
-                UNITY_RESULTS_ROOT=str(output / ".tmp/unity"),
-                TMPDIR=str(base),
+                UNITY_SERVICE_ACCOUNT_ID="fixture-identity",
             )
+            env.pop("UNITY_SERVICE_ACCOUNT_SECRET", None)
+            shared = base / "Общие настройки Unity" / ".env"
 
-            def run(task, name, mode="pass"):
+            def run(task, mode="pass", repository=output, *, race=None, version="1.0.1"):
+                settings = {**env, "STUB_RESULT": mode, "STUB_CLI_VERSION": version}
+                if repository == output:
+                    settings["UNITY_ENV_FILE"] = str(shared)
+                    settings["MAKEFLAGS"] = "UNITY_ENV_FILE=fixture"
+                    settings["MAKEOVERRIDES"] = "UNITY_SERVICE_ACCOUNT_SECRET=fixture-secret<&>"
+                if race is not None:
+                    settings["STUB_RACE"] = str(race)
                 return subprocess.run(
-                    [sys.executable, f"tools/scripts/{task}-unity-{name.lower()}.py"],
-                    cwd=output,
-                    env={**env, "STUB_RESULT": mode},
+                    [sys.executable, "tools/scripts/run_compose.py", task],
+                    cwd=repository,
+                    env=settings,
                     text=True,
                     capture_output=True,
                     check=False,
                 )
 
-            for name in ("Client", "Game"):
-                (output / "src" / name / "Library").mkdir()
-                tested = run("tests", name)
-                self.assertEqual(0, tested.returncode, tested.stdout + tested.stderr)
-                self.assertFalse((output / "src" / name / "editor-wrote-here").exists())
-                evidence = output / ".tmp/unity" / name / "results.xml"
-                self.assertIn(str(evidence), tested.stdout)
-                self.assertTrue(evidence.is_file())
-                built = run("build", name)
-                self.assertEqual(0, built.returncode, built.stdout + built.stderr)
-                self.assertNotIn(str(output / "src" / name), built.stdout)
-                self.assertFalse((output / "src" / name / "editor-wrote-here").exists())
-                self.assertIn(f"{name}.Editor.TemplateBuild.Build", built.stdout)
-                self.assertIn(
-                    f"OUTPUT={output / 'builds' / name / 'debug/linux64' / (name + '.x86_64')}",
-                    built.stdout,
+            missing = run("tests", repository=unity_only)
+            self.assertNotEqual(0, missing.returncode)
+            self.assertIn("UNITY_SERVICE_ACCOUNT_SECRET", missing.stderr)
+            shared.parent.mkdir()
+            for file in (unity_only / ".env", shared):
+                file.write_text(
+                    "UNITY_SERVICE_ACCOUNT_ID=ignored\n"
+                    "UNITY_SERVICE_ACCOUNT_SECRET='fixture-secret<&>'\n",
+                    encoding="utf-8-sig",
                 )
+            for repository, project in ((unity_only, "Game"), (output, "Client"), (output, "Game")):
+                source = repository / "src" / project
+                (source / "Library").mkdir()
+                (source / "Builds").mkdir()
+                assets = source / "Assets/Library"
+                assets.mkdir()
+                (assets / "fixture.txt").touch()
+            for version in ("1.0.0", "1.0.1-rc.1", "unknown"):
+                with self.subTest(version=version):
+                    old_cli = run("tests", repository=unity_only, version=version)
+                    self.assertNotEqual(0, old_cli.returncode)
+                    self.assertIn("Unity CLI", old_cli.stderr)
+                    self.assertFalse((unity_only / ".tmp/unity").exists())
+            tested_unity_only = run("tests", repository=unity_only)
+            self.assertEqual(0, tested_unity_only.returncode, tested_unity_only.stderr)
+            self.assertFalse((unity_only / "docker-tasks.txt").exists())
+            tested = run("tests")
+            self.assertEqual(0, tested.returncode, tested.stdout + tested.stderr)
+            built = run("build")
+            self.assertEqual(0, built.returncode, built.stdout + built.stderr)
+            calls = (output / "docker-tasks.txt").read_text(encoding="utf-8")
+            self.assertIn("run --rm tests", calls)
+            self.assertIn("run --rm build", calls)
+            self.assertNotIn(str(shared), calls)
+            self.assertFalse((output / ".env").exists())
+            for name in ("Client", "Game"):
+                (evidence,) = (output / ".tmp/unity").glob(f"*/{name}/results.xml")
+                self.assertFalse((output / "src" / name / "editor-wrote-here").exists())
+                self.assertIn("[redacted]", evidence.read_text(encoding="utf-8"))
+                build_folder = output / "builds" / name / "debug/linux64"
+                self.assertTrue((build_folder / f"{name}.x86_64").is_file())
+                self.assertTrue((build_folder / f"{name}_Data/globalgamemanagers").is_file())
+                (log,) = (output / ".tmp/unity-build").glob(f"*/{name}/cli.log")
+                build_log = log.read_text(encoding="utf-8")
+                self.assertIn(f"{name}.Editor.TemplateBuild.Build", build_log)
+                self.assertIn("StandaloneLinux64", build_log)
+                self.assertNotIn("fixture-secret", build_log)
+            for mode in ("nonzero", "empty-player", "missing-player-data"):
+                with self.subTest(build=mode):
+                    failed_build = run("build", mode)
+                    self.assertNotEqual(0, failed_build.returncode)
+                    self.assertEqual(
+                        "pass", (output / "builds/Client/debug/linux64/Client.x86_64").read_text()
+                    )
 
             for mode in (
                 "missing",
@@ -285,11 +364,120 @@ class UnityComponentsTest(unittest.TestCase):
                 "mismatch",
             ):
                 with self.subTest(mode=mode):
-                    self.assertEqual(0, run("tests", "Client").returncode)
-                    result = run("tests", "Client", mode)
+                    self.assertEqual(0, run("tests").returncode)
+                    evidence_root = output / ".tmp/unity"
+                    earlier_runs = set(evidence_root.iterdir())
+                    result = run("tests", mode)
                     self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
                     if mode in {"missing", "nonzero"}:
-                        self.assertFalse((output / ".tmp/unity/Client/results.xml").exists())
+                        (run_dir,) = set(evidence_root.iterdir()) - earlier_runs
+                        self.assertFalse((run_dir / "Client/results.xml").exists())
+
+            def complete_run():
+                result = run("tests", repository=unity_only, race=base)
+                (base / "finished").touch()
+                return result
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                without_xml = pool.submit(run, "tests", "missing", unity_only, race=base)
+                self.assertEqual(pool.submit(complete_run).result().returncode, 0)
+                self.assertNotEqual(without_xml.result().returncode, 0)
+
+    def test_unity_staging_rejects_symlink_before_copying_its_target(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as tmp:
+            root = Path(tmp)
+            output = root / "project"
+            generate_repository.build_tree(ROOT, ["net-unity"], "Demo", output, DEFAULT_VERSIONS)
+            fixture = root / "fixture.txt"
+            fixture.write_text("test data", encoding="utf-8")
+            try:
+                (output / "src/Demo/Assets/source-link.txt").symlink_to(fixture)
+            except OSError:
+                self.skipTest("This filesystem cannot create a test symlink.")
+            check = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    (
+                        "from pathlib import Path; import sys; "
+                        "sys.path.insert(0, 'tools/scripts'); "
+                        "from unity_project import staged_project\n"
+                        "with staged_project(Path('src/Demo')):\n"
+                        "    print('staging passed')"
+                    ),
+                ],
+                cwd=output,
+                check=False,
+                capture_output=True,
+            )
+            self.assertNotEqual(0, check.returncode)
+            self.assertIn(b"Link or reparse point", check.stderr)
+            self.assertEqual(b"", check.stdout)
+
+    def test_unity_staging_removes_long_editor_cache_paths(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp", ignore_cleanup_errors=True) as tmp:
+            output = Path(tmp) / "project"
+            generate_repository.build_tree(ROOT, ["net-unity"], "Demo", output, DEFAULT_VERSIONS)
+            editor = r"""
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, 'tools/scripts')
+from unity_project import staged_project
+
+with staged_project(Path('src/Demo')) as copy:
+    path = str(copy)
+    assert not path.startswith('\\\\?\\'), 'The Editor needs a normal path.'
+    if os.name == 'nt':
+        path = '\\\\?\\UNC\\' + path[2:] if path.startswith('\\\\') else '\\\\?\\' + path
+    cache = Path(path) / 'Library' / ('a' * 100) / ('b' * 100) / 'asset.meta'
+    assert len(str(cache)) > 260
+    cache.parent.mkdir(parents=True)
+    cache.write_text('fixture', encoding='utf-8')
+assert not copy.parent.exists()
+"""
+            check = subprocess.run(
+                [sys.executable, "-c", editor], cwd=output, check=False, capture_output=True
+            )
+            self.assertEqual(0, check.returncode, check.stderr)
+
+    def test_ignore_rules_cover_unity_caches_only(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+            root = Path(temporary)
+            ordinary = root / "ordinary"
+            generate_repository.build_tree(
+                ROOT, ["net-unity", "net-library"], "Demo", ordinary, DEFAULT_VERSIONS
+            )
+            composition = root / "named"
+            named.generate(
+                "Demo",
+                [("net-unity", "Client"), ("net-unity", "Game"), ("net-library", "Library")],
+                composition,
+            )
+            for repository, projects, real in (
+                (ordinary, ("Demo",), "Demo.Core"),
+                (composition, ("Client", "Game"), "Library"),
+            ):
+                subprocess.run(["git", "init", "-q"], cwd=repository, check=True)
+                for project in projects:
+                    for ignored in ("Assembly-CSharp.csproj", "Library/cache.bin"):
+                        result = subprocess.run(
+                            ["git", "check-ignore", "-q", f"src/{project}/{ignored}"],
+                            cwd=repository,
+                            check=False,
+                        )
+                        self.assertEqual(0, result.returncode, ignored)
+                    dockerignore = (repository / ".dockerignore").read_text(encoding="utf-8")
+                    self.assertIn(f"src/{project}/[Ll]ibrary", dockerignore)
+                    self.assertIn(f"src/{project}/*.csproj", dockerignore)
+                for trackable in (f"src/{real}/{real}.csproj", f"tests/{real}/{real}.Tests.csproj"):
+                    result = subprocess.run(
+                        ["git", "check-ignore", "-q", trackable],
+                        cwd=repository,
+                        check=False,
+                    )
+                    self.assertEqual(1, result.returncode, trackable)
 
     def test_collision_and_mixed_branches_leave_no_destination(self):
         with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as tmp:

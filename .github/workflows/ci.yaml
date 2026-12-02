@@ -1,0 +1,66 @@
+name: Catalog checks
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux / ${{ matrix.check }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [docker, dotnet, python, python-3.13, site, iac, roadmap, wheel, browser]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check committed whitespace
+        if: ${{ matrix.check == 'docker' }}
+        env:
+          CHECK_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          CHECK_BASE: ${{ github.event.before }}
+        run: python3 -m tools.scripts.ci_checks whitespace
+      - name: Check the catalog
+        run: python3 -m tools.scripts.ci_checks ${{ matrix.check }}
+      - name: Upload Markdown reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: reports-linux-${{ matrix.check }}
+          path: reports/**/*.md
+          retention-days: 7
+
+  native:
+    name: Native generation / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-15]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install GNU Make on Windows
+        if: runner.os == 'Windows'
+        run: choco install make --version=4.4.1 --no-progress --yes
+      - name: Check native Make and generator
+        run: python -m tools.scripts.ci_checks native
+      - name: Upload Markdown reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: reports-${{ matrix.os }}
+          path: reports/**/*.md
+          retention-days: 7

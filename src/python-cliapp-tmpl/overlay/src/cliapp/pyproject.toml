@@ -6,9 +6,11 @@ build-backend = "hatchling.build"
 name = "{{PYTHON_PACKAGE}}-cliapp"
 version = "0.1.0"
 description = "Runnable Typer command line application."
-readme = "README_EN.md"
+readme = "README.md"
 requires-python = ">={{PYTHON_VERSION}}"
-dependencies = ["typer>=0.15,<1"]
+dependencies = [
+    "typer>=0.15,<1",
+{{PYTHON_LIBRARY_DEPENDENCY}}]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/{{PYTHON_PACKAGE}}_cli"]

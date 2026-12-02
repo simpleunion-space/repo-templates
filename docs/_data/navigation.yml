@@ -34,7 +34,7 @@ groups:
       - ru: {url: /template-adoption/, label: Применение шаблона}
         en: {url: /template-adoption_EN/, label: Adopting a template}
       - ru: {url: /template-update/, label: Обновление шаблонов}
-        en: {url: /template-update/, label: Updating templates (Russian), lang: ru}
+        en: {url: /template-update_EN/, label: Updating templates}
   - title: {ru: Разработка, en: Development}
     pages:
       - ru: {url: /development/, label: Команды и проверки}

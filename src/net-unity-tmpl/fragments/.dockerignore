@@ -1,0 +1,10 @@
+src/{{PRJ_NAME}}/[Ll]ibrary
+src/{{PRJ_NAME}}/[Tt]emp
+src/{{PRJ_NAME}}/[Bb]uild
+src/{{PRJ_NAME}}/[Bb]uilds
+src/{{PRJ_NAME}}/[Ll]ogs
+src/{{PRJ_NAME}}/[Uu]ser[Ss]ettings
+src/{{PRJ_NAME}}/MemoryCaptures
+src/{{PRJ_NAME}}/*.csproj
+src/{{PRJ_NAME}}/*.sln
+src/{{PRJ_NAME}}/*.unityproj

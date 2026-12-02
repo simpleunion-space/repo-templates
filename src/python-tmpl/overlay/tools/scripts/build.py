@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from build_output import staged_build
+
 
 def main():
     configuration = os.environ.get("TEMPLATE_BUILD_CONFIGURATION", "Debug")
@@ -13,18 +15,19 @@ def main():
     projects = sorted(path for path in Path("src").glob("*/pyproject.toml") if path.is_file())
     if not projects:
         print("No Python components were selected.")
+        return 77
     for project in projects:
         output = (
             Path(os.environ.get("TEMPLATE_BUILD_OUTPUT", "builds"))
             / project.parent.name
             / configuration.lower()
         )
-        output.mkdir(parents=True, exist_ok=True)
-        subprocess.run(
-            [sys.executable, "-m", "build", str(project.parent), "--outdir", str(output)],
-            check=True,
-        )
+        with staged_build(output) as staging:
+            subprocess.run(
+                [sys.executable, "-m", "build", str(project.parent), "--outdir", str(staging)],
+                check=True,
+            )
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

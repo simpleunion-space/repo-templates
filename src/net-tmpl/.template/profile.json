@@ -38,6 +38,16 @@
       "status": "required"
     },
     {
+      "path": "tools/scripts/build_output.py",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/scripts/dotnet_solution.py",
+      "kind": "file",
+      "status": "required"
+    },
+    {
       "path": "tools/docker/build.yaml",
       "kind": "file",
       "status": "required"

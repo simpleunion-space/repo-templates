@@ -48,11 +48,10 @@ repo-template/
 ├── .gitignore, .dockerignore, .editorconfig, .gitattributes, .yamllint  # Git, Docker, editor, and YAML settings
 ├── .github/{workflows/,ISSUE_TEMPLATE/,PULL_REQUEST_TEMPLATE.md}  # releases, issue forms, and PR template
 ├── docs/  # architecture, guides, and Jekyll configuration
-├── maintainers/  # catalog releases and hosting setup
 ├── make/{Makefile,common.mk}  # catalog targets and common task definitions
 ├── src/<profile>-tmpl/  # source files for the profiles below
 ├── tests/  # generation, update, build, and profile regression tests
-├── tools/{generators/,build_catalog.py}  # generation, SemVer updates, and archive packaging
+├── tools/{generators/,build_catalog.py,catalog-files.txt}  # generation, updates, and snapshots
 ├── tools/docker/{Dockerfile,verify.yaml,build.yaml,tests.yaml,compose.yaml}  # catalog containers and tasks
 └── tools/scripts/  # containers, verification, builds, tests, and releases
 ```
@@ -74,7 +73,7 @@ Paths are relative to the generated repository. Each profile inherits its parent
 ├── make/{Makefile,common.mk}  # public targets and recipes
 ├── {src,tests}/.gitkeep  # empty source and test directories
 ├── tools/docker/{Dockerfile,verify.yaml,tests.yaml}  # image and basic check tasks
-├── tools/scripts/{verify_template,verify,tests,run_compose}.py  # local verification, basic tests, and reports
+├── tools/scripts/{verify_template,template_receipt,template_paths,verify,tests,run_unit_tests,run_compose,build_output}.py  # contract, tasks, and build publishing
 └── tools/coverage/gate.py  # Cobertura coverage thresholds
 ```
 
@@ -159,12 +158,14 @@ net-unity ← net
 ├── .gitignore, <name>.code-workspace  # Unity workspace
 ├── src/<name>/Assets/<name>/{Editor/,Runtime/,Scenes/,Tests/}  # Editor build, code, bootstrap scene, and EditMode test
 ├── src/<name>/{Packages/manifest.json,ProjectSettings/ProjectVersion.txt}  # dependencies and Editor version
-├── tests/<name>/unity-runner.json  # Editor test configuration
-├── tools/docker/{verify,build,tests}.yaml  # additional Compose services for Unity
-└── tools/scripts/{verify-unity,build-unity,tests-unity,verify-unity-results,compose_environment,run-unity,unity_project}.py  # checks, license lookup and activation, and project isolation
+├── tests/<name>/unity-runner.json  # test mode and build scene
+├── tools/docker/verify.yaml  # Unity layout verification
+└── tools/scripts/{native_tasks,unity_project,verify-unity,verify-unity-results}.py  # Unity CLI and verification
 ```
 
 Removes `src/.gitkeep`, `tests/.gitkeep`.
+
+Unity saves results and logs under `.tmp/unity/<run>/<name>/` and `.tmp/unity-build/<run>/<name>/`. The run ID matches the directory of the Make Markdown report.
 
 ### `python`
 
@@ -177,12 +178,14 @@ python ← base
 └── tools/coverage/{.coveragerc,policy.json,gate.py,run.py,pytest_plugin.py}  # pytest coverage configuration and checks
 ```
 
+Each package uses its Russian `README.md` in its metadata. The English `README_EN.md` is optional.
+
 ### `python-library`
 
 ```text
 python-library ← python
 ├── docs/profiles/python-library*.md  # profile guide
-├── src/library/{README_EN.md,pyproject.toml,src/<package>_library/__init__.py}  # shared library package
+├── src/library/{README.md,README_EN.md,pyproject.toml,src/<package>_library/__init__.py}  # shared library package
 └── tests/library/test_library.py  # library test
 ```
 
@@ -193,7 +196,7 @@ Removes `src/.gitkeep`, `tests/.gitkeep`.
 ```text
 python-cliapp ← python
 ├── docs/profiles/python-cliapp*.md  # profile guide
-├── src/cliapp/{README_EN.md,pyproject.toml,src/<package>_cli/}  # package and Typer entry point
+├── src/cliapp/{README.md,README_EN.md,pyproject.toml,src/<package>_cli/}  # package and Typer entry point
 └── tests/cliapp/test_cliapp.py  # CLI test
 ```
 
@@ -204,7 +207,7 @@ Removes `src/.gitkeep`, `tests/.gitkeep`.
 ```text
 python-apiapp ← python
 ├── docs/profiles/python-apiapp*.md  # profile guide
-├── src/apiapp/{README_EN.md,pyproject.toml,src/<package>_api/}  # Django REST API package, settings, and routes
+├── src/apiapp/{README.md,README_EN.md,pyproject.toml,src/<package>_api/}  # Django REST API package, settings, and routes
 ├── tests/apiapp/test_apiapp.py  # API route test
 └── tools/docker/{Dockerfile.api,compose.yaml}  # API runtime image and Compose service
 ```
@@ -216,7 +219,7 @@ Removes `src/.gitkeep`, `tests/.gitkeep`.
 ```text
 python-webapp ← python
 ├── docs/profiles/python-webapp*.md  # profile guide
-├── src/webapp/{README_EN.md,pyproject.toml,src/<package>_web/}  # Django Web, routes, and HTML template
+├── src/webapp/{README.md,README_EN.md,pyproject.toml,src/<package>_web/}  # Django Web, routes, and HTML template
 ├── tests/webapp/test_webapp.py  # HTML response test
 └── tools/docker/{Dockerfile.web,compose.yaml}  # Web runtime image and Compose service
 ```
@@ -228,7 +231,7 @@ Removes `src/.gitkeep`, `tests/.gitkeep`.
 ```text
 python-workerapp ← python
 ├── docs/profiles/python-workerapp*.md  # profile guide
-├── src/workerapp/{README_EN.md,pyproject.toml,src/<package>_worker/}  # package and background loop
+├── src/workerapp/{README.md,README_EN.md,pyproject.toml,src/<package>_worker/}  # package and background loop
 ├── tests/workerapp/test_workerapp.py  # shutdown test
 └── tools/docker/{Dockerfile.worker,compose.yaml}  # Worker runtime image and Compose service
 ```
@@ -239,7 +242,7 @@ Removes `src/.gitkeep`, `tests/.gitkeep`.
 
 ```text
 mkdocs-site ← base
-├── mkdocs.yml, requirements.txt, .dockerignore, src/site/{index.md,index_EN.md}  # site configuration and pages
+├── mkdocs.yml, requirements.txt, .dockerignore, src/site/{index.md,index_EN.md}  # configuration and pages, English optional along with its navigation entry
 ├── docs/{make-contract*,profile*}.md, tests/test_site.py  # guide and strict build test
 ├── tools/docker/{Dockerfile,Dockerfile.runtime,verify.yaml,build.yaml,tests.yaml,compose.yaml}  # builder image and Nginx preview
 └── tools/scripts/{verify,build,tests}.py  # layout check, site build, and tests
@@ -296,10 +299,10 @@ Removes `src/environments/`, `src/modules/`.
 
 .NET and Python components have separate directories under `src/` and `tests/`; `builds/<component>/<config>` is created as components are built. `net` and `python` remain project-free foundations without children. MkDocs checks the site structure; Ansible and Salt run Python unit tests alongside their linters and perform no infrastructure operations.
 
-Runtime Compose is assembled from all selected profile service fragments. .NET API, Web, and Worker share one stack; Unity adds separate verify/build/tests services to the .NET tasks. Python API, Web, and Worker also share one stack, with each service running its own component. API and Web expose `/health`; Worker checks process liveness. Django scaffolds contain no models or migrations and use no external database. MkDocs provides a separate Nginx preview. CLI, libraries, Avalonia, and IaC do not receive a placeholder runtime Compose; Avalonia GUI apps run on the host.
+Runtime Compose is assembled from the selected profile service fragments. .NET API, Web, and Worker share one stack. Compose verifies the Unity layout, and Make runs Unity CLI on the host for builds and EditMode tests. Python API, Web, and Worker also share one stack, with each service running its own component. API and Web expose `/health`; Worker checks process liveness. Django scaffolds contain no models or migrations and use no external database. MkDocs provides a separate Nginx preview. CLI, libraries, Avalonia, and IaC do not receive a placeholder runtime Compose; Avalonia GUI apps run on the host.
 
 Template Compose files use `PROJECT_SLUG` as the default project name. Repositories with the same slug can be isolated with `COMPOSE_PROJECT_NAME` or the `docker compose -p` option.
 
 `base-tmpl` supplies the shared Make targets. Profile `verify.py`, `build.py`, and `tests.py` process generated components. The `build` target applies when a profile Compose file or a file selected through `BUILD_COMPOSE_FILE` exists. The shared runner starts services and writes reports for `verify`, `build`, and `tests`. The `up/down` targets call Compose directly. Root `.github`, `.gitverse`, Jekyll documentation, and expanded Compose tooling belong to the catalog. [Python tools](../tools_EN/)
 
-Russian documentation is required. English documentation is optional. Unity containers use a compatible Editor image and Unity Personal. Set `UNITY_LICENSE_FILE` for an explicit ULF path. Native Unity builds use an installed Editor. iOS requires macOS and Xcode.
+Russian documentation is required. English documentation is optional. Unity CLI uses an installed Editor with an activated local license and reads service-account keys from the environment. iOS requires macOS and Xcode.

@@ -71,7 +71,8 @@ class RoadmapContract(unittest.TestCase):
         self.assertNotIn("не измеряется", script)
         self.assertNotIn("coverage неприменим", script)
         base_script = (ROOT / "src/base-tmpl/tools/scripts/tests.py").read_text(encoding="utf-8")
-        self.assertIn("измерение покрытия не настроены", base_script)
+        self.assertIn('print("SKIP:', base_script)
+        self.assertIn("SystemExit(NO_TESTS)", base_script)
         self.assertNotIn("coverage неприменим", base_script)
 
 

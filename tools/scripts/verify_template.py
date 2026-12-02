@@ -3,38 +3,19 @@
 import argparse
 import json
 import os
-import re
 import stat
 import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 
-TOKENS = re.compile(
-    rb"\{\{(?:PRJ_NAME|PROJECT_SLUG|PROJECT_NAME|PYTHON_PACKAGE|DOTNET_SDK_VERSION|"
-    rb"TARGET_FRAMEWORK|PYTHON_VERSION|UNITY_VERSION|SOLUTION_PROJECTS|"
-    rb"CENTRAL_PACKAGE_VERSIONS|CORE_PROJECT_REFERENCE|PROJECT_IDENTITY_EXPRESSION|"
-    rb"PYTHON_LIBRARY_IMPORT|PYTHON_PROJECT_NAME_EXPRESSION|APIAPP_NAME|WORKERAPP_NAME)\}\}"
-)
-IGNORED_DIRS = frozenset(
-    (
-        ".git",
-        ".tmp",
-        ".state",
-        ".cache",
-        ".vagrant",
-        ".venv",
-        ".ruff_cache",
-        ".pytest_cache",
-        "__pycache__",
-        "artifacts",
-        "tmp-work",
-        "bin",
-        "obj",
-        "builds",
-        "reports",
-        "node_modules",
-    )
-)
+if __package__:
+    from .template_paths import checked_path, is_link, local_path, portable_path
+    from .template_receipt import TOKEN_BYTES, normalized_receipt
+else:
+    from template_paths import checked_path, is_link, local_path, portable_path
+    from template_receipt import TOKEN_BYTES, normalized_receipt
+
+ROOT_OUTPUT_DIRS = frozenset({"builds", "reports"})
 BINARY_SUFFIXES = frozenset(
     (
         ".vhd",
@@ -86,20 +67,8 @@ def requirement_rows(requirements):
         name, kind, status = (item.get(key) for key in ("path", "kind", "status"))
         if kind not in ("file", "directory") or status not in ("required", "optional"):
             raise ValueError(f"Invalid kind or status in path requirement: {item!r}")
-        if not isinstance(name, str) or not name:
-            raise ValueError(f"Invalid path requirement: {name!r}")
-        path = PurePosixPath(name)
-        if (
-            not path.parts
-            or path.is_absolute()
-            or path.as_posix() != name
-            or ".." in path.parts
-            or re.search(r'[<>:"\\|?*\[\]\x00-\x1f]', name)
-            or any(part.endswith((" ", ".")) for part in path.parts)
-            or "{{" in name
-        ):
-            raise ValueError(f"Unsafe or unresolved path requirement: {name}")
-        normalized = name.casefold()
+        path = portable_path(name)
+        normalized = path.as_posix().casefold()
         if normalized in seen:
             raise ValueError(f"Duplicate path requirement: {name}")
         seen.add(normalized)
@@ -111,23 +80,18 @@ def validate_requirements(root, requirements):
     root = Path(root).resolve()
     problems = []
     for name, kind, status in requirement_rows(requirements):
-        path = root / name
-        if not path.resolve().is_relative_to(root):
-            problems.append(f"Path requirement escapes the repository: {name}")
-            continue
         try:
-            mode = path.stat().st_mode
+            path = checked_path(root, PurePosixPath(name).parts)
+            info = path.lstat()
         except FileNotFoundError:
             if status == "required":
                 problems.append(f"Required {kind} is missing: {name}")
-            elif path.is_symlink():
-                problems.append(f"Expected {kind} at path: {name}")
             continue
-        except NotADirectoryError:
-            problems.append(f"Expected {kind} at path: {name}")
+        except ValueError as exc:
+            problems.append(str(exc))
             continue
         is_kind = stat.S_ISREG if kind == "file" else stat.S_ISDIR
-        if not is_kind(mode):
+        if not is_kind(info.st_mode):
             problems.append(f"Expected {kind} at path: {name}")
     if problems:
         raise ValueError("\n".join(problems))
@@ -142,42 +106,56 @@ def contract_requirements(root, catalog):
             if item["path"].endswith(".code-workspace")
             else item
             for item in requirements
-            if item["path"] != "templates.json"
+            if item["path"] not in {"templates.json", "tools/scripts/run_unit_tests.py"}
         ]
-    receipt = json.loads((root / "templates.json").read_text(encoding="utf-8"))
-    if not isinstance(receipt, dict) or receipt.get("schemaVersion") != 1:
-        raise ValueError("Unsupported templates.json schema.")
-    contract = receipt.get("contract")
-    if not isinstance(contract, dict):
-        raise ContractError("templates.json is missing its local template contract.")
-    return contract.get("pathRequirements")
+    receipt_file = checked_path(root, ("templates.json",))
+    if not stat.S_ISREG(receipt_file.lstat().st_mode):
+        raise ValueError(f"Expected a regular file: {receipt_file}")
+    receipt = normalized_receipt(json.loads(receipt_file.read_text(encoding="utf-8")))
+    for name in receipt.get("managedPaths", ()):
+        path = checked_path(root, PurePosixPath(name).parts)
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError(f"Expected an independent regular file: {name}")
+    return receipt["contract"]["pathRequirements"]
 
 
 def fail_scan(error):
     raise error
 
 
-def unresolved_paths(root, catalog):
-    ignored = IGNORED_DIRS | ({"src"} if catalog else set())
+def unresolved_paths(root, catalog, *, exclude=None):
+    ignored_root = ROOT_OUTPUT_DIRS | ({"src"} if catalog else set())
     found = []
     for current, dirs, files in os.walk(root, onerror=fail_scan):
         directory = Path(current)
+        prefix = PurePosixPath(directory.relative_to(root).as_posix())
         dirs[:] = sorted(
-            name for name in dirs if name not in ignored and not (directory / name).is_symlink()
+            name
+            for name in dirs
+            if (prefix.parts or name.casefold() not in ignored_root)
+            and not local_path(PurePosixPath(name))
+            and (exclude is None or not exclude(prefix / name))
+            and not is_link((directory / name).lstat())
         )
         for name in [*dirs, *sorted(files)]:
             path = directory / name
-            if (catalog and "{{" in name) or TOKENS.search(os.fsencode(name)):
+            if local_path(PurePosixPath(name)) or (exclude is not None and exclude(prefix / name)):
+                continue
+            if (catalog and "{{" in name) or TOKEN_BYTES.search(os.fsencode(name)):
                 found.append(path.relative_to(root).as_posix())
-            elif (
-                not catalog
-                and not path.is_symlink()
-                and path.is_file()
-                and path.suffix.casefold() not in BINARY_SUFFIXES
-            ):
-                with path.open("rb") as source:
-                    if any(TOKENS.search(line) for line in source):
-                        found.append(path.relative_to(root).as_posix())
+                continue
+            if catalog or path.suffix.casefold() in BINARY_SUFFIXES or name in dirs:
+                continue
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or is_link(info):
+                continue
+            with path.open("rb") as source:
+                if any(TOKEN_BYTES.search(line) for line in source):
+                    found.append(path.relative_to(root).as_posix())
     return found
 
 
@@ -220,12 +198,13 @@ def verify_git(root):
             subprocess.run([*command, "diff", "--cached", "--check"], check=True)
 
 
-def verify(root=None, *, catalog=False):
+def verify(root=None, *, catalog=False, exclude=None):
     """Raise an error if the given repo does not follow its local template."""
     root = Path(root or Path.cwd()).resolve()
-    validate_requirements(root, contract_requirements(root, catalog))
+    requirements = contract_requirements(root, catalog)
+    validate_requirements(root, requirements)
     try:
-        paths = unresolved_paths(root, catalog)
+        paths = unresolved_paths(root, catalog, exclude=exclude)
     except OSError as exc:
         raise ValueError(
             f"Could not scan project sources for unresolved template tokens: {exc}"
@@ -233,6 +212,7 @@ def verify(root=None, *, catalog=False):
     if paths:
         raise ValueError("Unresolved template tokens found:\n" + "\n".join(paths))
     verify_git(root)
+    return requirements
 
 
 def main(argv=None):
@@ -241,7 +221,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         verify(catalog=args.catalog)
-    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+    except (OSError, TypeError, ValueError, subprocess.CalledProcessError) as exc:
         print(exc, file=sys.stderr)
         return 1
     return 0

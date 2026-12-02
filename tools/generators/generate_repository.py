@@ -7,15 +7,19 @@ import re
 import shutil
 import subprocess
 import tempfile
+import tomllib
 from pathlib import Path, PurePosixPath
 
 if __package__:
+    from ..scripts import template_paths
+    from ..scripts.verify_template import unresolved_paths
     from . import named, release
     from .manifest import (
         DEFAULT_VERSIONS,
         VERSION_FLAGS,
         catalog_version,
         metadata,
+        template_receipt,
         validate_versions,
         write_manifest,
     )
@@ -27,9 +31,12 @@ else:
         VERSION_FLAGS,
         catalog_version,
         metadata,
+        template_receipt,
         validate_versions,
         write_manifest,
     )
+    from scripts import template_paths
+    from scripts.verify_template import unresolved_paths
 
 CATALOG = Path(__file__).resolve().parents[2]
 NAME = re.compile(r"[A-Za-z][A-Za-z0-9._-]*")
@@ -119,14 +126,24 @@ CSHARP_KEYWORDS = frozenset(
         "__refvalue",
     }
 )
-TOKEN = re.compile(r"\{\{[A-Z0-9_]+\}\}")
+TOKEN = template_receipt.TOKEN_TEXT
 COMPOSE_TASKS = ("verify", "build", "tests")
+UNITY_CACHE_DIRECTORIES = {
+    "build",
+    "builds",
+    "library",
+    "logs",
+    "memorycaptures",
+    "temp",
+    "usersettings",
+}
 TEXT_SUFFIXES = {
     "asmdef",
     "axaml",
     "cs",
     "cshtml",
     "csproj",
+    "dockerignore",
     "editorconfig",
     "env",
     "gitattributes",
@@ -134,6 +151,7 @@ TEXT_SUFFIXES = {
     "json",
     "md",
     "meta",
+    "mk",
     "props",
     "py",
     "slnx",
@@ -147,23 +165,20 @@ TEXT_SUFFIXES = {
 
 
 def safe_path(value):
-    if not isinstance(value, str):
-        raise TypeError(f"Invalid template path: {value!r}")
-    path = PurePosixPath(value)
-    if (
-        not path.parts
-        or path.as_posix() != value
-        or path.is_absolute()
-        or any(
-            part in {".git", ".."}
-            or part.partition(".")[0].casefold() in named.RESERVED
-            or part.endswith((" ", "."))
-            or re.search(r"[<>:\"\\|?*\[\]\x00-\x1f]", part)
-            for part in path.parts
+    return template_paths.portable_path(value, allow_tokens=True)
+
+
+def excluded_overlay_path(path):
+    return (
+        path.parts[0] == ".template"
+        or template_paths.local_path(path)
+        or any(part.casefold() in {"bin", "obj"} for part in path.parts)
+        or (
+            len(path.parts) >= 3
+            and path.parts[:2] == ("src", "{{PRJ_NAME}}")
+            and path.parts[2].casefold() in UNITY_CACHE_DIRECTORIES
         )
-    ):
-        raise ValueError(f"Unsafe template path: {value!r}")
-    return path
+    )
 
 
 def profile_manifests(source, selected):
@@ -236,7 +251,7 @@ def profile_manifests(source, selected):
             overlay = source / f"{profile}-tmpl/overlay"
             if not overlay.is_dir():
                 continue
-            for item in named.strict_entries(overlay):
+            for item in named.strict_entries(overlay, excluded=excluded_overlay_path):
                 if item.is_file():
                     target = item.relative_to(named.filesystem_path(overlay)).as_posix().casefold()
                     if target in occupied and not any(
@@ -314,14 +329,11 @@ def verify_requirements(root, requirements, *, prune=False):
 
 
 def copy_overlay(source, destination, excludes=()):
+    origins = named.strict_entries(source, excluded=excluded_overlay_path)
     source = named.filesystem_path(source)
     seen = set()
-    for origin in sorted(named.strict_entries(source), key=lambda item: (len(item.parts), item)):
+    for origin in sorted(origins, key=lambda item: (len(item.parts), item)):
         relative = origin.relative_to(source)
-        if relative.parts[0] == ".template" or any(
-            part in {"bin", "obj", "__pycache__"} for part in relative.parts
-        ):
-            continue
         path = safe_path(relative.as_posix()).as_posix()
         if any(path == key or path.startswith(key + "/") for key in excludes):
             continue
@@ -413,10 +425,26 @@ def python_install_args(component, library):
     return json.dumps(args)
 
 
+def python_runtime_values(component, library, service):
+    sources = (component, library) if library else (component,)
+    return {
+        f"PYTHON_RUNTIME_{service}_COPY": "\n".join(
+            f"COPY src/{source} /workspace/src/{source}" for source in sources
+        ),
+        f"PYTHON_INSTALL_{service}_ARGS": python_install_args(component, library),
+    }
+
+
 def token_values(destination, manifests, project, versions, api_name, worker_name):
     profiles = {manifest["id"] for manifest in manifests}
     slug = re.sub(r"[^a-z0-9]+", "-", project.lower()).strip("-")
     package = slug.replace("-", "_")
+    library = "library" if "python-library" in profiles else None
+    library_requirement = ""
+    if library:
+        with (destination / "src/library/pyproject.toml").open("rb") as stream:
+            library_version = tomllib.load(stream)["project"]["version"]
+        library_requirement = f'    "{package}-library=={library_version}",\n'
     values = {
         "PRJ_NAME": project,
         "PROJECT_SLUG": slug,
@@ -429,29 +457,22 @@ def token_values(destination, manifests, project, versions, api_name, worker_nam
         "PYTHON_VERSION": versions["PythonVersion"],
         "PYTHON_RUFF_TARGET": "py" + "".join(versions["PythonVersion"].split(".")[:2]),
         "UNITY_VERSION": versions["UnityVersion"],
-        "UNITY_EDITOR_IMAGE": (
-            "${UNITY_EDITOR_IMAGE:-unityci/editor:ubuntu-"
-            + versions["UnityVersion"]
-            + "-linux-il2cpp-3}"
-            if versions["UnityVersion"] == DEFAULT_VERSIONS["UnityVersion"]
-            else "${UNITY_EDITOR_IMAGE:?Set UNITY_EDITOR_IMAGE for the selected Unity version.}"
-        ),
         "CORE_PROJECT_REFERENCE": f'<ProjectReference Include="../{project}.Core/{project}.Core.csproj" />'
         if "net-library" in profiles
         else "",
-        "PROJECT_IDENTITY_EXPRESSION": f"{project}.Core.TemplateMarker.ProjectName"
+        "PROJECT_IDENTITY_EXPRESSION": f"global::{project}.Core.TemplateMarker.ProjectName"
         if "net-library" in profiles
         else f'"{project}"',
         "PYTHON_LIBRARY_IMPORT": f"\nfrom {package}_library import project_name\n"
         if "python-library" in profiles
         else "",
+        "PYTHON_LIBRARY_DEPENDENCY": library_requirement,
         "PYTHON_PROJECT_NAME_EXPRESSION": "project_name()"
         if "python-library" in profiles
         else f'"{project}"',
     }
-    library = "library" if "python-library" in profiles else None
     for service, component in (("API", "apiapp"), ("WEB", "webapp"), ("WORKER", "workerapp")):
-        values[f"PYTHON_INSTALL_{service}_ARGS"] = python_install_args(component, library)
+        values.update(python_runtime_values(component, library, service))
     packages = {}
     for manifest in manifests:
         for name, version in manifest.get("packageVersions", {}).items():
@@ -488,6 +509,8 @@ def expand_tree(destination, values):
         if path.is_file() and (
             path.suffix[1:] in TEXT_SUFFIXES
             or path.name.lstrip(".") in TEXT_SUFFIXES
+            or path.name == ".env.example"
+            or path.name == "Makefile"
             or path.name.startswith("Dockerfile")
         ):
             content = substitute(path.read_text(encoding="utf-8"), values)
@@ -496,7 +519,13 @@ def expand_tree(destination, values):
             path.write_text(content, encoding="utf-8", newline="\n")
         name = substitute(path.name, values)
         if name != path.name:
-            path.rename(path.with_name(name))
+            release.rename(path, path.with_name(name))
+
+
+def verify_rendered_tokens(root):
+    """Apply the autonomous token check to staged content before publication."""
+    if unresolved := unresolved_paths(named.filesystem_path(root), catalog=False):
+        raise ValueError("Unresolved template tokens found:\n" + "\n".join(unresolved))
 
 
 def require_csharp_name(name, label):
@@ -504,6 +533,12 @@ def require_csharp_name(name, label):
         not CSHARP_IDENTIFIER.fullmatch(part) or part in CSHARP_KEYWORDS for part in name.split(".")
     ):
         raise ValueError(f"{label} must use valid C# namespace segments: {name}")
+
+
+def require_component_dir(name, branch, label):
+    ignored = {"bin", "obj"} if branch == "net" else {"dist"}
+    if name.casefold() in ignored or template_paths.local_path(PurePosixPath(name)):
+        raise ValueError(f"{label} names an ignored {branch} output directory: {name}")
 
 
 def write_net_coverage_policy(destination, names, expected, *, include_axaml=False):
@@ -543,8 +578,12 @@ def build_tree(
         require_csharp_name(project, "NAME")
     if "net-apiapp" in profile_ids:
         require_csharp_name(api_name, "APIAPP_NAME")
+        require_component_dir(api_name, "net", "APIAPP_NAME")
     if "net-workerapp" in profile_ids:
         require_csharp_name(worker_name, "WORKERAPP_NAME")
+        require_component_dir(worker_name, "net", "WORKERAPP_NAME")
+    if "net-unity" in profile_ids and not components:
+        require_component_dir(project, "net", "NAME")
     destination.mkdir()
     copy_overlay(source / "base-tmpl", destination)
     selected = [entry for entry in manifests if entry["id"] in profiles]
@@ -564,7 +603,15 @@ def build_tree(
             fragment_content = (profile_dir / safe_path(fragment["source"])).read_text(
                 encoding="utf-8"
             )
-            target = destination / safe_path(fragment["target"])
+            target_name = fragment["target"]
+            unity_ignore = profile == "net-unity" and target_name in {".gitignore", ".dockerignore"}
+            if unity_ignore and components:
+                fragment_content = "\n".join(
+                    substitute(fragment_content, {"PRJ_NAME": name}).rstrip("\n")
+                    for kind, name in components
+                    if kind == profile
+                )
+            target = destination / safe_path(target_name)
             with target.open("r+", encoding="utf-8", newline="\n") as stream:
                 stream.seek(0, os.SEEK_END)
                 stream.write(
@@ -579,6 +626,15 @@ def build_tree(
     if overlay:
         copy_overlay(source / safe_path(overlay), destination)
     values = token_values(destination, manifests, project, versions, api_name, worker_name)
+    for manifest in manifests:
+        tokens = manifest.get("requiredTokens")
+        if not isinstance(tokens, list) or any(
+            not isinstance(token, str)
+            or token not in template_receipt.TOKEN_NAMES
+            or token not in values
+            for token in tokens
+        ):
+            raise ValueError(f"Unknown or unavailable requiredTokens in {manifest['id']}")
     compose_fragments(source, destination, manifests, values, components)
     requirements = path_requirements(manifests, values)
     expand_tree(destination, values)
@@ -603,6 +659,7 @@ def build_tree(
     )
     write_manifest(destination, receipt)
     verify_requirements(destination, requirements, prune=True)
+    verify_rendered_tokens(destination)
     return receipt
 
 
@@ -698,7 +755,10 @@ def main(argv=None):
             named.generate(args.name, components, destination, versions=versions)
         else:
             release.assert_empty(destination)
-            with tempfile.TemporaryDirectory(prefix="template-") as temp:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(
+                prefix=".template-generate-", dir=destination.parent
+            ) as temp:
                 staged = Path(temp) / "result"
                 build_tree(
                     CATALOG,

@@ -1,1 +1,3 @@
 Make commands are `help`, `verify`, `build CONFIG=Debug|Release`, `tests`, and `up/down ENV=local|local_docker`. Build defaults to Debug and writes to the matching `builds/<component>/debug` or `builds/<component>/release` directory. `up` uses local images by default; `ENV=local_docker` rebuilds the Docker environment. `LOCAL_VM=1` runs only from the infrastructure Ansible repository. `tests` includes all autonomous project tests.
+
+Build replaces the wheel and sdist directory for each component after success. After an interrupted process, inspect the adjacent `.debug.build` or `.release.build` directory. A pending backup is in `previous/`.

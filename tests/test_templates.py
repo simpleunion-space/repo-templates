@@ -1,6 +1,5 @@
 """Check catalog structure, profile composition and generated contracts."""
 
-import hashlib
 import itertools
 import json
 import os
@@ -17,6 +16,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import yaml
+
+from tools.scripts.verify_template import contract_requirements
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src"
@@ -170,7 +171,7 @@ def tree_snapshot(
         if path.is_dir():
             snapshot[relative.as_posix()] = ("directory", None)
         else:
-            snapshot[relative.as_posix()] = ("file", hashlib.sha256(path.read_bytes()).hexdigest())
+            snapshot[relative.as_posix()] = ("file", path.read_bytes())
     return snapshot
 
 
@@ -407,12 +408,6 @@ class TemplateCatalogTests(unittest.TestCase):
             "_layouts/default.html",
         ):
             self.assertTrue((ROOT / "docs" / name).is_file(), name)
-        for readme, suffix in (("README.md", ""), ("README_EN.md", "_EN")):
-            content = (ROOT / readme).read_text(encoding="utf-8")
-            for name in ("github", "hosting", "releases"):
-                guide = f"maintainers/{name}{suffix}.md"
-                self.assertTrue((ROOT / guide).is_file(), guide)
-                self.assertIn(f"]({guide})", content)
         for directory in REQUIRED_DIRECTORY_PATHS + (
             "docs",
             "tools/scripts",
@@ -430,7 +425,9 @@ class TemplateCatalogTests(unittest.TestCase):
         self.assertEqual(
             {
                 "test_build_catalog.py",
+                "test_ci_checks.py",
                 "test_contract_rename.py",
+                "test_dependency_versions.py",
                 "test_generator_paths.py",
                 "test_coverage_integration.py",
                 "test_cli_smoke_coverage.py",
@@ -445,7 +442,6 @@ class TemplateCatalogTests(unittest.TestCase):
                 "test_make_portable.py",
                 "test_templates.py",
                 "test_ansible_local_vm_contract.py",
-                "test_adoption_manifest.py",
                 "test_base_build_ignore.py",
                 "test_root_coverage.py",
                 "test_release_workflow.py",
@@ -456,21 +452,15 @@ class TemplateCatalogTests(unittest.TestCase):
 
     def test_catalog_root_implements_base_contract(self) -> None:
         base_template = SOURCE / "base-tmpl"
-        manifest = json.loads(
-            (base_template / ".template" / "template.json").read_text(encoding="utf-8")
-        )
-        replacements = {
-            "{{PRJ_NAME}}": "repo-template",
-            "{{PROJECT_SLUG}}": "repo-template",
-        }
-        for requirement in manifest["pathRequirements"]:
+        requirements = contract_requirements(ROOT, catalog=True)
+        paths = {requirement["path"] for requirement in requirements}
+        self.assertIn("repo-template.code-workspace", paths)
+        self.assertNotIn("templates.json", paths)
+        self.assertNotIn("tools/scripts/run_unit_tests.py", paths)
+        for requirement in requirements:
             if requirement["status"] != "required":
                 continue
             relative_path = requirement["path"]
-            for token, value in replacements.items():
-                relative_path = relative_path.replace(token, value)
-            if relative_path == "templates.json":
-                continue  # The catalog has manifests in src instead of a generated receipt.
             target = ROOT / relative_path
             if requirement["kind"] == "directory":
                 self.assertTrue(target.is_dir(), relative_path)
@@ -493,7 +483,7 @@ class TemplateCatalogTests(unittest.TestCase):
         )
         expected_gitignore = (base_template / ".gitignore").read_text(encoding="utf-8")
         self.assertEqual(
-            expected_gitignore + "__pycache__\n/build/\n",
+            expected_gitignore + "/build/\n",
             (ROOT / ".gitignore").read_text(encoding="utf-8"),
         )
         expected_workspace = (
@@ -527,7 +517,9 @@ class TemplateCatalogTests(unittest.TestCase):
         self.assertEqual(
             {
                 "test_build_catalog.py",
+                "test_ci_checks.py",
                 "test_contract_rename.py",
+                "test_dependency_versions.py",
                 "test_generator_paths.py",
                 "test_coverage_integration.py",
                 "test_cli_smoke_coverage.py",
@@ -542,7 +534,6 @@ class TemplateCatalogTests(unittest.TestCase):
                 "test_make_portable.py",
                 "test_templates.py",
                 "test_ansible_local_vm_contract.py",
-                "test_adoption_manifest.py",
                 "test_base_build_ignore.py",
                 "test_root_coverage.py",
                 "test_release_workflow.py",
@@ -575,7 +566,9 @@ class TemplateCatalogTests(unittest.TestCase):
             self.assertIn(required_tool, dockerfile)
         requirements = ROOT / "tools/docker/requirements-dev.txt"
         pins = requirements.read_text(encoding="utf-8").splitlines()
-        self.assertEqual({"coverage", "ruff", "yamllint"}, {pin.split("==")[0] for pin in pins})
+        self.assertEqual(
+            {"coverage", "pyyaml", "ruff", "yamllint"}, {pin.split("==")[0] for pin in pins}
+        )
         self.assertIn("COPY requirements-dev.txt /tmp/catalog-requirements-dev.txt", dockerfile)
         self.assertIn("pip install --no-cache-dir -r /tmp/catalog-requirements-dev.txt", dockerfile)
         project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
@@ -619,9 +612,6 @@ class TemplateCatalogTests(unittest.TestCase):
                 self.assertIn(f"({template.relative_to(ROOT).as_posix()})", readme)
         for readme in readmes:
             self.assertIn(f"({merge_template})", readme)
-        for name in ("hosting.md", "hosting_EN.md"):
-            content = (ROOT / "maintainers" / name).read_text(encoding="utf-8")
-            self.assertIn(f"`{merge_template}`", content)
 
     def test_gitverse_tag_push_and_manual_release_use_a_separate_source_checkout(self) -> None:
         verse = yaml.load(
@@ -631,12 +621,11 @@ class TemplateCatalogTests(unittest.TestCase):
         self.assertEqual({"push", "workflow_dispatch"}, set(verse["on"]))
         self.assertEqual({"tags": ["v*"]}, verse["on"]["push"])
         inputs = verse["on"]["workflow_dispatch"]["inputs"]
-        self.assertEqual({"tag", "commit", "mode"}, set(inputs))
-        for key in ("tag", "commit"):
-            self.assertEqual("string", inputs[key]["type"])
-            self.assertEqual("true", inputs[key]["required"])
+        self.assertEqual({"tag", "mode"}, set(inputs))
+        self.assertEqual("string", inputs["tag"]["type"])
+        self.assertEqual("true", inputs["tag"]["required"])
         self.assertEqual("choice", inputs["mode"]["type"])
-        self.assertEqual(["check", "publish"], inputs["mode"]["options"])
+        self.assertEqual(["check", "publish", "compare"], inputs["mode"]["options"])
         self.assertEqual("check", inputs["mode"]["default"])
         release = verse["jobs"]["release"]
         self.assertIn(
@@ -651,7 +640,6 @@ class TemplateCatalogTests(unittest.TestCase):
         self.assertEqual("release-tools", release["defaults"]["run"]["working-directory"])
         for name, event, manual in (
             ("RELEASE_TAG", "gitverse.ref_name", "inputs.tag"),
-            ("RELEASE_COMMIT", "gitverse.sha", "inputs.commit"),
             ("RELEASE_MODE", "'publish'", "inputs.mode"),
         ):
             self.assertEqual(
@@ -659,23 +647,35 @@ class TemplateCatalogTests(unittest.TestCase):
                 release["env"][name],
             )
         steps = release["steps"]
-        self.assertEqual("release-tools", steps[0]["with"]["path"])
-        self.assertEqual("release-source", steps[1]["with"]["path"])
-        self.assertEqual("refs/tags/${{ env.RELEASE_TAG }}", steps[1]["with"]["ref"])
+        checkouts = [step["with"] for step in steps if "actions/checkout@" in step.get("uses", "")]
+        self.assertEqual(["release-tools", "release-source"], [step["path"] for step in checkouts])
+        self.assertEqual("refs/tags/${{ env.RELEASE_TAG }}", checkouts[1]["ref"])
+        self.assertTrue(all(step["persist-credentials"] == "false" for step in checkouts))
         access = next(step for step in steps if step["name"] == "Check GitVerse release API access")
         self.assertNotIn("if", access)
         commands = [step for step in steps if "run" in step and step["run"].startswith("python3")]
         self.assertEqual(
             [
                 f"python3 -m tools.scripts.release_workflow {stage} --source-root ../release-source"
-                for stage in ("gitverse-preflight", "checks", "archive", "publish --host gitverse")
+                for stage in (
+                    "gitverse-preflight",
+                    "checks",
+                    "archive",
+                    "publish --host gitverse",
+                    "gitverse-compare",
+                )
             ],
             [step["run"] for step in commands],
         )
-        for step in steps[steps.index(access) + 1 :]:
+        for step in commands[1:-1]:
             self.assertEqual("${{ env.RELEASE_MODE == 'publish' }}", step["if"])
+        self.assertEqual(
+            "${{ env.RELEASE_MODE == 'publish' || env.RELEASE_MODE == 'compare' }}",
+            commands[-1]["if"],
+        )
         token = "${{ secrets.REPO_RELEASE_TOKEN }}"
         self.assertEqual(token, access["env"]["GITVERSE_API_TOKEN"])
+        self.assertEqual(token, commands[-2]["env"]["GITVERSE_API_TOKEN"])
         self.assertEqual(token, commands[-1]["env"]["GITVERSE_API_TOKEN"])
         for path in (".gitlab", ".gitlab-ci.yml", "gitflic-ci.yaml"):
             self.assertFalse((ROOT / path).exists(), path)
@@ -688,39 +688,67 @@ class TemplateCatalogTests(unittest.TestCase):
         workflows_content = {
             path.name: path.read_text(encoding="utf-8") for path in workflows.glob("*.yaml")
         }
-        self.assertEqual({"release.yaml"}, set(workflows_content))
+        self.assertEqual({"ci.yaml", "release.yaml"}, set(workflows_content))
         self.assertEqual(set(), {path.name for path in workflows.glob("*.yml")})
         for name, content in workflows_content.items():
             self.assertNotIn("pull_request_target", content, name)
 
         release = workflows_content["release.yaml"]
         self.assertIn("runs-on: ubuntu-24.04", release)
-        self.assertEqual(
-            {"push": {"tags": ["v*"]}}, yaml.load(release, Loader=yaml.BaseLoader)["on"]
+        workflow = yaml.load(release, Loader=yaml.BaseLoader)
+        self.assertEqual({"push": {"tags": ["v*"]}}, workflow["on"])
+        self.assertEqual({"contents": "read"}, workflow["permissions"])
+        jobs = workflow["jobs"]
+        self.assertEqual({"checks", "archive", "publish"}, set(jobs))
+        for job in ("checks", "archive"):
+            self.assertNotIn("permissions", jobs[job])
+        self.assertEqual("checks", jobs["archive"]["needs"])
+        self.assertEqual({"contents": "write"}, jobs["publish"]["permissions"])
+        self.assertEqual("archive", jobs["publish"]["needs"])
+        self.assertEqual({"CONFIG", "RELEASE_TAG"}, set(workflow["env"]))
+        for job in jobs.values():
+            self.assertEqual("refs/tags/${{ env.RELEASE_TAG }}", job["steps"][0]["with"]["ref"])
+        archive = next(
+            step["with"]
+            for step in jobs["archive"]["steps"]
+            if step.get("with", {}).get("name") == "release-assets"
         )
+        self.assertEqual("release-assets/*.tar.gz", archive["path"])
+        gitverse = yaml.load(
+            (ROOT / ".gitverse/workflows/release.yaml").read_text(encoding="utf-8"),
+            Loader=yaml.BaseLoader,
+        )
+        pinned_image = jobs["archive"]["container"]["image"]
+        self.assertEqual(pinned_image, gitverse["jobs"]["release"]["container"]["image"])
+        self.assertRegex(pinned_image, r"^python:\d+\.\d+\.\d+-bookworm$")
+        for path in (workflows / "ci.yaml", ROOT / ".gitverse/workflows/ci.yaml"):
+            content = path.read_text(encoding="utf-8")
+            ci = yaml.load(content, Loader=yaml.BaseLoader)
+            self.assertEqual({"push", "pull_request"}, set(ci["on"]))
+            self.assertEqual({"contents": "read"}, ci["permissions"])
+            self.assertNotIn("secrets.", content)
+            self.assertIn("Upload Markdown reports", content)
+            self.assertIn("ci_checks whitespace", content)
+        for content in (
+            *workflows_content.values(),
+            (ROOT / ".gitverse/workflows/release.yaml").read_text(encoding="utf-8"),
+            (ROOT / ".gitverse/workflows/ci.yaml").read_text(encoding="utf-8"),
+        ):
+            for action in re.findall(r"^\s+.*uses:\s+(\S+)", content, re.MULTILINE):
+                self.assertRegex(action, r"@v\d+(?:\.\d+){0,2}$")
         self.assertIn("RELEASE_TAG", release)
-        self.assertIn("actions/checkout@v6", release)
+        self.assertIn("actions/checkout@", release)
         for operation in ("source", "archive", "publish --host github"):
             self.assertIn(f"python3 -m tools.scripts.release_workflow {operation}", release)
         self.assertNotIn("shell: bash", release)
         self.assertNotIn("run: |", release)
-        self.assertIn("actions/attest@v4", release)
-        self.assertIn('subject-path: "release-assets/*"', release)
-        self.assertIn("attestations: write", release)
-        self.assertIn("artifact-metadata: write", release)
-        self.assertIn("id-token: write", release)
         self.assertIn("GH_TOKEN", release)
         self.assertIn("contents: write", release)
         self.assertLess(
             release.index("Create deterministic release archive"),
-            release.index("Upload and publish verified assets"),
+            release.index("Upload and publish the release archive"),
         )
-        for command in (
-            "make -f make/Makefile verify",
-            "make -f make/Makefile tests",
-            "make -f make/Makefile build CONFIG=Release",
-        ):
-            self.assertIn(command, release)
+        self.assertIn("python3 -m tools.scripts.ci_checks docker", release)
 
         pull_request_template = (github / "PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8")
         for required_text in (
@@ -738,13 +766,20 @@ class TemplateCatalogTests(unittest.TestCase):
 
         issue_templates = github / "ISSUE_TEMPLATE"
         self.assertEqual(
-            {"bug.yml", "config.yml", "feature.yml"},
+            {"bug.yml", "config.yml", "feature.yml", "private-contact.yml"},
             {path.name for path in issue_templates.glob("*.yml")},
         )
         self.assertEqual(
             "blank_issues_enabled: false\n",
             (issue_templates / "config.yml").read_text(encoding="utf-8"),
         )
+        contact = yaml.safe_load(
+            (issue_templates / "private-contact.yml").read_text(encoding="utf-8")
+        )
+        self.assertEqual(["markdown", "checkboxes"], [field["type"] for field in contact["body"]])
+        self.assertTrue(contact["body"][1]["attributes"]["options"][0]["required"])
+        for label in contact["name"].split(" / "):
+            self.assertIn(label, (ROOT / "SECURITY.md").read_text(encoding="utf-8"))
         expected_issue_fields = {
             "bug.yml": ("area", "environment", "steps", "expected", "actual"),
             "feature.yml": (
@@ -774,37 +809,14 @@ class TemplateCatalogTests(unittest.TestCase):
             workflows / "codeql.yml",
             workflows / "project-item.yml",
             workflows / "sync-labels.yml",
-            ROOT / "SECURITY.md",
             ROOT / "SECURITY_EN.md",
             ROOT / "SUPPORT.md",
             ROOT / "SUPPORT_EN.md",
             ROOT / "docs" / "assets" / "social-preview.png",
         ):
             self.assertFalse(unwanted.exists(), unwanted)
-
-        for document in (ROOT / "maintainers" / "github.md", ROOT / "maintainers" / "github_EN.md"):
-            content = document.read_text(encoding="utf-8")
-            for required_text in (
-                "Deploy from a branch",
-                "`master`",
-                "`/docs`",
-                "vX.Y.Z",
-                "gh attestation verify",
-                "PULL_REQUEST_TEMPLATE.md",
-                "Issue",
-                "Bug report",
-                "Feature request",
-            ):
-                self.assertIn(required_text, content, document)
-            for removed_text in (
-                "CodeQL",
-                "Dependabot",
-                "Project V2",
-                "REPO_TEMPLATE_PROJECT",
-                "Question Form",
-                "social-preview.png",
-            ):
-                self.assertNotIn(removed_text, content, document)
+        for guide in (ROOT / "CONTRIBUTING.md", ROOT / "SECURITY.md"):
+            self.assertTrue(guide.is_file(), guide)
 
         self.assertFalse(any(SOURCE.rglob(".github")))
 
@@ -824,7 +836,7 @@ class TemplateCatalogTests(unittest.TestCase):
                 (
                     "../architecture_EN/",
                     "../template-adoption_EN/",
-                    "../template-update/",
+                    "../template-update_EN/",
                     "../changelog_EN/",
                 ),
             ),
@@ -1246,7 +1258,7 @@ class TemplateCatalogTests(unittest.TestCase):
                 ).is_file()
             )
             self.assertTrue((destination / "tools/scripts/verify.py").is_file())
-            self.assertTrue((destination / "tools/scripts/tests-unity.py").is_file())
+            self.assertTrue((destination / "tools/scripts/native_tasks.py").is_file())
             self.assertTrue(
                 (destination / "src/TemplateProject.Api/TemplateProject.Api.csproj").is_file()
             )
@@ -1263,8 +1275,8 @@ class TemplateCatalogTests(unittest.TestCase):
             self.assertIn("ms-dotnettools.csdevkit", workspace["extensions"]["recommendations"])
             for compose_name, expected_services in (
                 ("verify.yaml", {"verify", "verify-unity"}),
-                ("tests.yaml", {"tests", "tests-unity"}),
-                ("build.yaml", {"build", "build-unity"}),
+                ("tests.yaml", {"tests"}),
+                ("build.yaml", {"build"}),
             ):
                 compose = yaml.safe_load(
                     (destination / "tools/docker" / compose_name).read_text(encoding="utf-8")
@@ -1296,6 +1308,11 @@ class TemplateCatalogTests(unittest.TestCase):
             catalog = root / "catalog"
             shutil.copytree(SOURCE, catalog / "src")
             shutil.copytree(ROOT / "tools/generators", catalog / "tools/generators")
+            scripts = catalog / "tools/scripts"
+            scripts.mkdir()
+            shutil.copy2(ROOT / "tools/scripts/template_receipt.py", scripts)
+            shutil.copy2(ROOT / "tools/scripts/template_paths.py", scripts)
+            shutil.copy2(ROOT / "tools/scripts/verify_template.py", scripts)
             shutil.copy2(ROOT / "VERSION", catalog / "VERSION")
             for profile in ("net-cliapp", "net-apiapp"):
                 collision = catalog / "src" / f"{profile}-tmpl/overlay/unlisted-collision.txt"
@@ -1521,15 +1538,17 @@ class TemplateCatalogTests(unittest.TestCase):
                 "src/images/process.vmem",
                 "src/images/bundle.zip",
                 "src/images/library.dll",
-                "src/artifacts/payload.txt",
+                "reports/Project/artifacts/payload.txt",
                 ".state/payload.txt",
                 ".cache/payload.txt",
-                "tmp-work/payload.txt",
                 "node_modules/package/payload.txt",
                 ".venv/lib/payload.txt",
                 ".tmp/payload.txt",
-                "src/Project/bin/payload.txt",
-                "src/Project/obj/payload.txt",
+                "builds/Project/bin/payload.txt",
+                "builds/Project/obj/payload.txt",
+                "docs/local/.ENV.state",
+                "docs/local/activation.ULF",
+                "docs/local/token.PEM",
             ):
                 artifact_path = destination / artifact
                 artifact_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1542,14 +1561,15 @@ class TemplateCatalogTests(unittest.TestCase):
             readme = destination / "README.md"
             original_readme = readme.read_text(encoding="utf-8")
             readme.write_text(
-                original_readme + "\nJinja example: {{ user_name }} and {{UNRELATED_UPPERCASE}}\n",
+                original_readme
+                + "\nJinja example: {{ user_name }} and {{ UNRELATED_UPPERCASE }}\n",
                 encoding="utf-8",
             )
             jinja_result = subprocess.run(
                 command, cwd=destination, text=True, capture_output=True, check=False
             )
             self.assertEqual(0, jinja_result.returncode, jinja_result.stdout + jinja_result.stderr)
-            readme.write_text(original_readme + "\n{{PRJ_NAME}}\n", encoding="utf-8")
+            readme.write_text(original_readme + "\n{{UNKNOWN_TEMPLATE_TOKEN}}\n", encoding="utf-8")
             token_result = subprocess.run(
                 command, cwd=destination, text=True, capture_output=True, check=False
             )
@@ -1806,8 +1826,11 @@ class TemplateCatalogTests(unittest.TestCase):
             SOURCE / "base-tmpl" / "tools" / "scripts" / "verify_template.py"
         ).read_text(encoding="utf-8")
         self.assertIn("--cached", base_preflight)
-        self.assertIn("PRJ_NAME", base_preflight)
-        self.assertIn('".tmp"', base_preflight)
+        from tools.scripts.template_receipt import TOKEN_BYTES
+
+        self.assertRegex(b"{{PRJ_NAME}}", TOKEN_BYTES)
+        self.assertRegex(b"{{DOTNET_RUNTIME_VERSION}}", TOKEN_BYTES)
+        self.assertIn("local_path", base_preflight)
         self.assertNotIn("tools/docker/compose.yaml", base_preflight)
         self.assertFalse((SOURCE / "base-tmpl" / "tools" / "docker" / "compose.yaml").exists())
         for profile, linter in (("ansible", "ansible-lint"), ("salt", "salt-lint")):
@@ -1823,16 +1846,15 @@ class TemplateCatalogTests(unittest.TestCase):
             self.assertIn(":ro", compose)
 
         unity_build = (
-            SOURCE / "net-unity-tmpl" / "overlay" / "tools" / "scripts" / "build-unity.py"
+            SOURCE / "net-unity-tmpl" / "overlay" / "tools" / "scripts" / "native_tasks.py"
         ).read_text(encoding="utf-8")
         self.assertIn("UNITY_BUILD_TARGET", unity_build)
-        self.assertIn("-executeMethod", unity_build)
-        self.assertIn(
-            "UNITY_BUILD_TARGET",
-            (SOURCE / "net-unity-tmpl" / "fragments" / "compose-build-service.yaml").read_text(
-                encoding="utf-8"
-            ),
-        )
+        self.assertIn("--execute-method", unity_build)
+        unity_credentials = (
+            SOURCE / "net-unity-tmpl" / "overlay/tools/scripts/unity_credentials.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn("UNITY_SERVICE_ACCOUNT_ID", unity_credentials)
+        self.assertIn("UNITY_SERVICE_ACCOUNT_SECRET", unity_credentials)
         desktop_manifest = json.loads(
             (SOURCE / "net-desktopapp-tmpl" / ".template" / "profile.json").read_text(
                 encoding="utf-8"

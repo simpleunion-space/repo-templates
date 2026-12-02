@@ -136,8 +136,24 @@ class CliSmokeTests(unittest.TestCase):
             self.assertEqual(reports, self.collect(identities))
         self.assertEqual(
             [
-                mock.call(self.root, outputs[0], identities, path, first, "Example"),
-                mock.call(self.root, outputs[1], identities, path, second, "Example"),
+                mock.call(
+                    self.root,
+                    outputs[0],
+                    identities,
+                    path,
+                    first,
+                    "Example",
+                    first.parent / "bin/Debug",
+                ),
+                mock.call(
+                    self.root,
+                    outputs[1],
+                    identities,
+                    path,
+                    second,
+                    "Example",
+                    second.parent / "bin/Debug",
+                ),
             ],
             collect.call_args_list,
         )

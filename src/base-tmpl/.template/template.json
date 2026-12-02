@@ -107,6 +107,11 @@
       "status": "required"
     },
     {
+      "path": "tools/scripts/build_output.py",
+      "kind": "file",
+      "status": "optional"
+    },
+    {
       "path": "tools/scripts/verify.py",
       "kind": "file",
       "status": "required"
@@ -117,7 +122,22 @@
       "status": "required"
     },
     {
+      "path": "tools/scripts/template_receipt.py",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/scripts/template_paths.py",
+      "kind": "file",
+      "status": "required"
+    },
+    {
       "path": "tools/scripts/tests.py",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "tools/scripts/run_unit_tests.py",
       "kind": "file",
       "status": "required"
     },

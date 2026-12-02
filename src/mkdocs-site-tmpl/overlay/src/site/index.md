@@ -1,3 +1,3 @@
 # {{PRJ_NAME}}
 
-Welcome to the project documentation. Add guides and reference pages here, then include them in `nav` in `mkdocs.yml`.
+Добавляйте сюда руководства и справочные страницы. Укажите их в разделе `nav` файла `mkdocs.yml`.

@@ -1,0 +1,16 @@
+name: Request a private contact channel / Запрос закрытого канала
+description: Request a private channel in a public issue. / Запросите закрытый канал в публичном обращении.
+title: "[Contact] Request a private contact channel / Запрос закрытого канала"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Keep the default title and wait for the maintainers to respond.
+        Это обращение публичное. Оставьте стандартный заголовок и дождитесь ответа сопровождающих.
+  - type: checkboxes
+    id: safe-data
+    attributes:
+      label: Contact request / Запрос на связь
+      options:
+        - label: I request a private channel and have omitted details, secrets, and personal data. / Я запрашиваю закрытый канал и не указываю детали, секреты и персональные данные.
+          required: true

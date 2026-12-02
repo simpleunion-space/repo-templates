@@ -4,6 +4,10 @@ docs_dir: src/site
 use_directory_urls: false
 strict: true
 
+validation:
+  links:
+    anchors: warn
+
 theme:
   name: material
 
@@ -11,5 +15,5 @@ plugins:
   - search
 
 nav:
-  - Home: index.md
+  - Главная: index.md
   - Home (English): index_EN.md

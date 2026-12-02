@@ -15,6 +15,6 @@ public static class Program
     /// </summary>
     public static void Main()
     {
-        Console.WriteLine(CreateMessage());
+        global::System.Console.WriteLine(CreateMessage());
     }
 }

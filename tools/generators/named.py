@@ -7,10 +7,14 @@ import shutil
 import stat
 import sys
 import tempfile
+import tomllib
 import uuid
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from xml.etree import ElementTree
 
 if __package__:
+    from ..scripts import template_paths
+    from . import release
     from .manifest import (
         DEFAULT_VERSIONS,
         catalog_version,
@@ -20,6 +24,7 @@ if __package__:
         write_manifest,
     )
 else:
+    import release
     from manifest import (
         DEFAULT_VERSIONS,
         catalog_version,
@@ -28,9 +33,11 @@ else:
         validate_versions,
         write_manifest,
     )
+    from scripts import template_paths
 
 CATALOG = Path(__file__).resolve().parents[2]
 NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+DOTNET_SUFFIXES = frozenset({".csproj", ".fsproj", ".vbproj"})
 SUPPORTED = {
     "net-apiapp": (None, "api"),
     "net-workerapp": (None, "worker"),
@@ -215,8 +222,10 @@ def filesystem_path(path):
     return Path(resolved)
 
 
-def strict_entries(root):
+def strict_entries(root, *, excluded=None):
     """List all entries; never turn a failed stat or directory read into absence."""
+    if template_paths.is_link(Path(root).lstat()):
+        raise ValueError(f"Link or reparse point is unsupported: {root}")
     root = filesystem_path(root)
     result = []
 
@@ -224,11 +233,11 @@ def strict_entries(root):
         with os.scandir(directory) as entries:
             for entry in entries:
                 path = Path(entry.path)
+                relative = PurePosixPath(path.relative_to(root).as_posix())
+                if excluded is not None and excluded(relative):
+                    continue
                 info = entry.stat(follow_symlinks=False)
-                if stat.S_ISLNK(info.st_mode) or (
-                    getattr(info, "st_file_attributes", 0)
-                    & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-                ):
+                if template_paths.is_link(info):
                     raise ValueError(f"Link or reparse point is unsupported: {path}")
                 if stat.S_ISDIR(info.st_mode):
                     result.append(path)
@@ -239,10 +248,7 @@ def strict_entries(root):
                     raise ValueError(f"Special file is unsupported: {path}")
 
     root_info = root.lstat()
-    if not stat.S_ISDIR(root_info.st_mode) or (
-        getattr(root_info, "st_file_attributes", 0)
-        & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-    ):
+    if not stat.S_ISDIR(root_info.st_mode) or template_paths.is_link(root_info):
         raise ValueError(f"Invalid root directory: {root}")
     visit(root)
     return result
@@ -251,8 +257,12 @@ def strict_entries(root):
 def publish_new(source, destination):
     """Publish a directory without ever replacing an existing destination."""
     if os.name == "nt":
-        os.rename(source, destination)  # Windows rename fails if the target exists.
+        release.rename(source, destination)  # Windows rename fails if the target exists.
         return
+    release.retry_rename(rename_exclusive, source, destination)
+
+
+def rename_exclusive(source, destination):
     libc = ctypes.CDLL(None, use_errno=True)
     if sys.platform == "linux" and hasattr(libc, "renameat2"):
         result = libc.renameat2(-100, os.fsencode(source), -100, os.fsencode(destination), 1)
@@ -267,19 +277,16 @@ def publish_new(source, destination):
 
 def replace_tree(root, replacements):
     """Replace known template identifiers in files and names of one component."""
+    values = {before.encode(): after.encode() for before, after in replacements}
+    pattern = re.compile(b"|".join(map(re.escape, sorted(values, key=len, reverse=True))))
     for path in sorted(strict_entries(root), key=lambda item: len(item.parts), reverse=True):
         if path.is_symlink():
             raise ValueError(f"Unexpected component symlink: {path}")
         if stat.S_ISREG(path.lstat().st_mode):
-            content = path.read_bytes()
-            for before, after in replacements:
-                content = content.replace(before.encode(), after.encode())
-            path.write_bytes(content)
-        new_name = path.name
-        for before, after in replacements:
-            new_name = new_name.replace(before, after)
+            path.write_bytes(pattern.sub(lambda match: values[match.group()], path.read_bytes()))
+        new_name = pattern.sub(lambda match: values[match.group()], path.name.encode()).decode()
         if new_name != path.name:
-            path.rename(path.with_name(new_name))
+            release.rename(path, path.with_name(new_name))
 
 
 def rename_dotnet(root, replacements):
@@ -302,24 +309,7 @@ def rename_dotnet(root, replacements):
             target = path.with_name(new_name)
             if target.exists():
                 raise ValueError(f"Path collision: {target}")
-            path.rename(target)
-
-
-def fix_dotnet_test_aliases(root, profile, name):
-    aliases = {
-        "net-library": ("Core.TemplateMarker", f"{name}.TemplateMarker"),
-        "net-cliapp": ("CliApp.Program", f"{name}.Program"),
-        "net-desktopapp": ("DesktopApp.ApplicationIdentity", f"{name}.ApplicationIdentity"),
-    }
-    if profile not in aliases:
-        return
-    before, after = aliases[profile]
-    for path in strict_entries(root):
-        if not path.name.lower().endswith(".cs") or not stat.S_ISREG(path.lstat().st_mode):
-            continue
-        path.write_text(
-            path.read_text(encoding="utf-8").replace(before, after), encoding="utf-8", newline="\n"
-        )
+            release.rename(path, target)
 
 
 def render_profiles(
@@ -352,16 +342,16 @@ def render_profiles(
 
 def render_python(project, components, initial, scratch, versions):
     if __package__:
-        from .generate_repository import python_install_args, substitute
+        from .generate_repository import python_runtime_values, substitute
     else:
-        from generate_repository import python_install_args, substitute
+        from generate_repository import python_runtime_values, substitute
 
     profiles = list(dict.fromkeys(profile for profile, _ in components))
     render_profiles(profiles[0], profiles[1:], project, initial, versions, components=components)
     slug = re.sub(r"[^a-z0-9]+", "-", project.lower()).strip("-")
     package = slug.replace("-", "_")
     library = next((name for profile, name in components if profile == "python-library"), None)
-    library_module = f"{package}_{library.lower()}_library" if library else None
+    library = library.lower() if library else None
     originals = scratch / "python-originals"
     originals.mkdir()
     for profile in profiles:
@@ -371,6 +361,16 @@ def render_python(project, components, initial, scratch, versions):
             target = originals / kind / folder
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(source, target)
+        names = [name.lower() for kind, name in components if kind == profile]
+        for suffix, label in (("", "Пути к компонентам"), ("_EN", "Component directories")):
+            doc = initial / f"docs/profiles/{profile}{suffix}.md"
+            body = doc.read_text(encoding="utf-8")
+            directory = names[0] if len(names) == 1 else "<component>"
+            for parent in ("src", "tests", "builds"):
+                body = body.replace(f"`{parent}/{folder}", f"`{parent}/{directory}")
+            if len(names) > 1:
+                body += f"\n{label} — " + ", ".join(f"`src/{name}`" for name in names) + ".\n"
+            doc.write_text(body, encoding="utf-8", newline="\n")
     docker_dir = initial / "tools/docker"
     dockerfiles = {}
     for profile in profiles:
@@ -390,7 +390,12 @@ def render_python(project, components, initial, scratch, versions):
             (f"{package}-{folder}", f"{package}-{component}-{folder}"),
         ]
         if library and profile != "python-library":
-            replacements.append((f"{package}_library", library_module))
+            replacements.extend(
+                [
+                    (f"{package}_library", f"{package}_{library}_library"),
+                    (f"{package}-library", f"{package}-{library}-library"),
+                ]
+            )
         for kind in ("src", "tests"):
             target = initial / kind / component
             if target.exists():
@@ -405,7 +410,7 @@ def render_python(project, components, initial, scratch, versions):
                         or not stat.S_ISREG(test.lstat().st_mode)
                     ):
                         continue
-                    test.rename(test.with_name(f"test_{component}_{test.name[5:]}"))
+                    release.rename(test, test.with_name(f"test_{component}_{test.name[5:]}"))
         if not service:
             continue
         dockerfile_name = f"Dockerfile.{service}.{component}"
@@ -414,30 +419,42 @@ def render_python(project, components, initial, scratch, versions):
             {
                 "PYTHON_VERSION": versions["PythonVersion"],
                 "PYTHON_PACKAGE": f"{package}_{component}",
-                f"PYTHON_INSTALL_{service.upper()}_ARGS": python_install_args(
-                    component, library.lower() if library else None
-                ),
+                **python_runtime_values(component, library, service.upper()),
             },
         )
         (docker_dir / dockerfile_name).write_text(dockerfile, encoding="utf-8", newline="\n")
+    distributions = {}
+    for _, name in components:
+        metadata = initial / "src" / name.lower() / "pyproject.toml"
+        with metadata.open("rb") as stream:
+            distribution = tomllib.load(stream)["project"]["name"]
+        # Package indexes treat runs of hyphens, underscores and dots as equivalent.
+        normalized = re.sub(r"[-_.]+", "-", distribution).lower()
+        if normalized in distributions:
+            raise ValueError(
+                f"Python distribution name collision: {distributions[normalized]} and {name}"
+                f" both select {normalized}"
+            )
+        distributions[normalized] = name
 
 
 def render_unity(project, names, initial, scratch, versions):
     """Replace the legacy singleton with independently rendered Unity projects."""
-    for doc in ("net-unity.md", "net-unity_EN.md"):
-        path = initial / "docs/profiles" / doc
+    for suffix, label in (("", "Проекты"), ("_EN", "Projects")):
+        path = initial / "docs/profiles" / f"net-unity{suffix}.md"
         text = path.read_text(encoding="utf-8")
-        for folder in ("src", "tests", "build"):
-            text = text.replace(f"{folder}/{project}", f"{folder}/<name>")
-        text += "\n" + ", ".join(f"`src/{name}`" for name in names) + ".\n"
+        component = names[0] if len(names) == 1 else "<name>"
+        for folder in ("src", "tests", "builds", ".tmp/unity", ".tmp/unity-build"):
+            text = text.replace(f"{folder}/{project}", f"{folder}/{component}")
+        if len(names) > 1:
+            text += f"\n{label} — " + ", ".join(f"`src/{name}`" for name in names) + ".\n"
         path.write_text(text, encoding="utf-8", newline="\n")
     for folder in ("src", "tests"):
         placeholder = initial / folder / project
         if not placeholder.is_dir() or placeholder.is_symlink():
             raise ValueError(f"Missing Unity placeholder: {placeholder}")
         shutil.rmtree(placeholder)
-    for task in ("verify", "tests", "build"):
-        (initial / f"tools/scripts/{task}-unity.py").unlink()
+    (initial / "tools/scripts/verify-unity.py").unlink()
     all_guids = set()
     for name in names:
         rendered = scratch / f"unity-{name}"
@@ -476,11 +493,10 @@ def render_unity(project, names, initial, scratch, versions):
                 )
                 if replaced != content:
                     path.write_bytes(replaced)
-        for task in ("verify", "tests", "build"):
-            script = f"{task}-unity-{name.lower()}.py"
-            shutil.copy2(
-                rendered / f"tools/scripts/{task}-unity.py", initial / "tools/scripts" / script
-            )
+        shutil.copy2(
+            rendered / "tools/scripts/verify-unity.py",
+            initial / f"tools/scripts/verify-unity-{name.lower()}.py",
+        )
 
 
 def component_requirements(project, components, branch):
@@ -513,9 +529,8 @@ def component_requirements(project, components, branch):
                 if service and path == f"tools/docker/Dockerfile.{service}":
                     path += f".{component}"
             elif profile == "net-unity":
-                for task in ("verify", "build", "tests"):
-                    if path == f"tools/scripts/{task}-unity.py":
-                        path = f"tools/scripts/{task}-unity-{name.lower()}.py"
+                if path == "tools/scripts/verify-unity.py":
+                    path = f"tools/scripts/verify-unity-{name.lower()}.py"
             else:
                 suffix, service = SUPPORTED[profile]
                 if suffix and path.startswith(("src/", "tests/")):
@@ -525,6 +540,37 @@ def component_requirements(project, components, branch):
             effective[path] = {**row, "path": path}
         first.add(profile)
     return [effective[path] for path in sorted(effective)]
+
+
+def write_solution(root, project, requirements):
+    """Create the solution from the final component project paths."""
+    expected = template_paths.required_source_paths(requirements, DOTNET_SUFFIXES)
+    resolved_root = filesystem_path(root)
+    projects = {
+        PurePosixPath(path.relative_to(resolved_root).as_posix())
+        for folder in ("src", "tests")
+        for path in strict_entries(root / folder)
+        if path.is_file() and path.suffix.casefold() in DOTNET_SUFFIXES
+    }
+    if projects != expected:
+        details = sorted(path.as_posix() for path in projects ^ expected)
+        raise ValueError(
+            "Named .NET project files disagree with the contract: " + ", ".join(details)
+        )
+    solution = ElementTree.Element("Solution")
+    for path in sorted(projects):
+        try:
+            project_file = ElementTree.parse(root / path).getroot()
+        except ElementTree.ParseError as error:
+            raise ValueError(f"Invalid .NET XML in {path}: {error}") from error
+        if project_file.tag.rsplit("}", 1)[-1] != "Project":
+            raise ValueError(f"Expected Project in {path}")
+        ElementTree.SubElement(solution, "Project", Path=path.as_posix())
+    ElementTree.indent(solution, space="    ")
+    output = root / f"{project}.slnx"
+    output.write_text(
+        ElementTree.tostring(solution, encoding="unicode") + "\n", encoding="utf-8", newline="\n"
+    )
 
 
 def generate(project, components, destination, versions=None):
@@ -538,6 +584,21 @@ def generate(project, components, destination, versions=None):
     branches = {"python" if profile in PYTHON_PROFILES else "net" for profile, _ in components}
     if len(branches) != 1:
         raise ValueError("Cannot mix component branches")
+    branch = next(iter(branches))
+    if __package__:
+        from .generate_repository import (
+            require_component_dir,
+            verify_rendered_tokens,
+            verify_requirements,
+        )
+    else:
+        from generate_repository import (
+            require_component_dir,
+            verify_rendered_tokens,
+            verify_requirements,
+        )
+    for _, name in components:
+        require_component_dir(name, branch, "COMPONENTS")
     if "net" in branches and any(name.casefold() in DOTNET_RESERVED for _, name in components):
         raise ValueError("A .NET component name conflicts with a language or framework identifier")
     if len({re.sub(r"_+", "_", n.casefold()) for _, n in components}) != len(components):
@@ -591,9 +652,6 @@ def generate(project, components, destination, versions=None):
                     if SUPPORTED[profile][0]
                 },
             )
-            for profile, name in first.items():
-                fix_dotnet_test_aliases(initial / "tests" / name, profile, name)
-            solution = initial / f"{project}.slnx"
             used = set()
             for profile, name in components:
                 if profile == "net-unity":
@@ -601,7 +659,6 @@ def generate(project, components, destination, versions=None):
                 if profile not in used:
                     used.add(profile)
                     continue
-                original = first[profile]
                 rendered = scratch / f"net-component-{name}"
                 extras = (
                     ["net-library"] if "net-library" in first and profile != "net-library" else []
@@ -627,17 +684,6 @@ def generate(project, components, destination, versions=None):
                         raise ValueError(f"Path collision: {target}")
                     shutil.copytree(src, target)
                     rename_dotnet(target, replacements)
-                    if folder == "tests":
-                        fix_dotnet_test_aliases(target, profile, name)
-                text = solution.read_text(encoding="utf-8")
-                entries = [line for line in text.splitlines() if f"/{original}/" in line]
-                if len(entries) != 2:
-                    raise ValueError("Unexpected solution format")
-                text = text.replace(
-                    "</Solution>",
-                    "\n".join(line.replace(original, name) for line in entries) + "\n</Solution>",
-                )
-                solution.write_text(text, encoding="utf-8", newline="\n")
                 kind = SUPPORTED[profile][1]
                 if not kind:
                     continue
@@ -653,11 +699,13 @@ def generate(project, components, destination, versions=None):
             "versions": versions,
             "components": [{"profile": p, "name": n} for p, n in components],
         }
-        requirements = component_requirements(project, components, next(iter(branches)))
+        requirements = component_requirements(project, components, branch)
         if __package__:
-            from .generate_repository import verify_requirements, write_net_coverage_policy
+            from .generate_repository import write_net_coverage_policy
         else:
-            from generate_repository import verify_requirements, write_net_coverage_policy
+            from generate_repository import write_net_coverage_policy
+        if branch == "net":
+            write_solution(initial, project, requirements)
         if cli_names := [name for profile, name in components if profile == "net-cliapp"]:
             write_net_coverage_policy(initial, cli_names, project)
         write_manifest(
@@ -670,6 +718,7 @@ def generate(project, components, destination, versions=None):
             ),
         )
         verify_requirements(initial, requirements)
+        verify_rendered_tokens(initial)
         if destination.exists() or destination.is_symlink():
             raise FileExistsError(destination)
         publish_new(initial, destination)

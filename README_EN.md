@@ -29,17 +29,17 @@ This catalog contains a neutral base template and profile overlays under `src`. 
 
 ## Create a project
 
-From the catalog root on Windows, Linux, or macOS, run `make -f make/Makefile generate PROFILE=base NAME=Demo DESTINATION=.tmp/demo`. Make targets use Python 3.12 and Docker Compose. Override the Python interpreter with `PYTHON`. Generation leaves Git initialization to the project owner.
+From the catalog root on Windows, Linux, or macOS, run `make -f make/Makefile generate PROFILE=base NAME=Demo DESTINATION=.tmp/demo`. Generation uses Python 3.12 on the host. Containerized tasks require Docker Compose. Override the Python interpreter with `PYTHON`. Generation leaves Git initialization to the project owner.
 
-`VERSION` stores the catalog release. The generator records applied profile versions, the recipe, and the effective path requirements in root `templates.json`. Select a local Git release tag with `CATALOG_VERSION`.
+`VERSION` stores the catalog release. The generator records applied profile versions, relevant settings, and the effective path requirements in root `templates.json`. Select a local Git release tag with `CATALOG_VERSION`.
 
 [Catalog changelog](CHANGELOG_EN.md) · [История изменений на русском](CHANGELOG.md)
 
-See the [updater guide](docs/template-update.md).
+See the updater guide on [GitHub Pages](https://simpleunion-space.github.io/repo-templates/template-update_EN/) or [GitVerse Pages](https://simpleunion-space.gitverse.site/repo-templates/template-update_EN/).
 
 Combine profiles in either the .NET or Python branch with `PROFILE` and comma-separated `WITH_PROFILES`, for example `PROFILE=net-apiapp WITH_PROFILES=net-webapp,net-workerapp,net-library`. The shared foundation is applied once. Generate Ansible and Salt separately.
 
-Set `COMPONENTS` to a comma-separated list of `profile=name` entries for named components. See [examples](docs/experimental-generator_EN.md).
+Set `COMPONENTS` to a comma-separated list of `profile=name` entries for named components. [Examples on GitHub Pages](https://simpleunion-space.github.io/repo-templates/experimental-generator_EN/) · [On GitVerse Pages](https://simpleunion-space.gitverse.site/repo-templates/experimental-generator_EN/)
 
 `net-library` is referenced by selected .NET applications through `ProjectReference` only when explicitly selected. `net-unity` uses the Unity Editor and does not automatically reference `net-library`. Python applications automatically install and import `python-library` when it is selected with them. Python API and Web run as separate Django services; Worker runs as a separate process. Django scaffolds add no models, migrations, or external database.
 
@@ -51,7 +51,7 @@ For .NET profiles, `DOTNET_SDK_VERSION` selects a `10.0` SDK for both `global.js
 
 Every generated repository receives a root `{{PRJ_NAME}}.code-workspace` file: it opens the current folder, excludes derived directories from the explorer, search, and watcher, and recommends extensions for the selected profile. Recommendations neither install extensions nor run builds. For .NET profiles, `{{PRJ_NAME}}.slnx` is in the generated repository root; projects remain in `src/` and `tests/`.
 
-`make -f make/Makefile verify`, `make -f make/Makefile tests`, and `make -f make/Makefile build` run services for the selected .NET components. `net-unity` defaults to Unity `6000.3.28f1`. Container builds and tests require a matching GameCI image, a Unity Personal license file on the host, and Unity ID credentials. Set `UNITY_LICENSE_FILE` to select an explicit ULF path. Native builds use an installed Unity Editor with the target platform module. iOS requires macOS and Xcode.
+`make -f make/Makefile verify`, `make -f make/Makefile tests`, and `make -f make/Makefile build` run tasks for the selected .NET components. For `net-unity`, Unity CLI runs builds and EditMode tests on a host with an activated Editor license. The default Editor is Unity `6000.3.28f1`. Set `UNITY_SERVICE_ACCOUNT_ID` and `UNITY_SERVICE_ACCOUNT_SECRET` for service-account authentication. iOS requires macOS and Xcode.
 
 Russian documentation is required; English documentation is optional.
 
@@ -59,27 +59,29 @@ Russian documentation is required; English documentation is optional.
 
 Run `make -f make/Makefile verify`, `make -f make/Makefile tests`, and
 `make -f make/Makefile build`. Tests cover manifests, generated layouts, updates,
-and linters. Build creates
-local `builds/catalog/debug` and `builds/site/debug`: a catalog snapshot archive, manifest,
-`SHA256SUMS`, and Jekyll site. It is not a GitHub Release.
+and linters. Build creates a local catalog archive and version manifest in `builds/catalog/debug` and a Jekyll site in `builds/site/debug`.
+
+For a full local run, save the Unity keys in `.tmp/unity/.env` and run `make -f make/Makefile tests FULL=1`. The command checks all individual profiles, `net-all`, and `python-all`, including Unity CLI tasks on the host. [Full local run](https://simpleunion-space.github.io/repo-templates/development_EN/#full-local-run)
 
 Every generated repository requires `src`, `make`, `tests`, `tools`, and `docs`. `make -f make/Makefile verify` checks the local `templates.json` contract and profile rules using only the generated repository and its verification image. Components have matching `src/` and `tests/` directories. Builds write `builds/<component>/<config>`. .NET API/Web/Worker, Python API/Web/Worker, and MkDocs preview add `tools/docker/compose.yaml`.
 
-The `repo-template` root itself meets the mandatory `base-tmpl` contract. Its extensions are `src/*-tmpl`, catalog unittests, generators in `tools/generators/`, and root-only `.github`; `builds/catalog/debug` and `builds/site/debug` are created only by the local build and are not tracked by Git. Root-only extensions also include the expanded Docker toolchain, `.yamllint`, GitHub Pages/Release/Issue/PR configuration, and Jekyll documentation; none is copied into generated repositories.
+The `repo-template` root applies the base contract in catalog mode. Template sources live in `src/*-tmpl`, generators in `tools/generators/`, and `tools/scripts/tests.py` runs the catalog unittests. The extended Docker toolchain, `.yamllint`, hosting configuration, and Jekyll documentation belong to the catalog. A local build creates `builds/catalog/debug` and `builds/site/debug`.
 See AGENTS_EN.md for agent operating rules.
 
 ## Hosting platforms
 
-GitHub Pages and GitVerse Pages publish the documentation from `docs/`. [Hosting setup](maintainers/hosting_EN.md)
+[Contributing](CONTRIBUTING.md) · [Report a vulnerability](SECURITY.md)
+
+The documentation site builds from `docs/`. Navigation in these Markdown sources targets the built site. [GitHub Pages](https://simpleunion-space.github.io/repo-templates/index_EN/) · [GitVerse Pages](https://simpleunion-space.gitverse.site/repo-templates/index_EN/)
 
 On GitVerse and GitFlic, open the Markdown template and copy it into the description.
 
 [Feature](docs/issue-templates/Feature.md) · [Bug](docs/issue-templates/Bug.md) · [Merge request](.github/PULL_REQUEST_TEMPLATE.md)
 
-On GitHub, select **Feature request** or **Bug report** when opening an issue. Pull requests use the bilingual checklist. [GitHub forms](maintainers/github_EN.md)
+On GitHub, select **Feature request** or **Bug report** when opening an issue. Pull requests use the bilingual checklist.
 
-Push one annotated SemVer `vX.Y.Z` tag to GitHub and GitVerse to trigger a release build and publication on both platforms. [Release instructions](maintainers/releases_EN.md)
+Push the SemVer tag `vX.Y.Z` to GitHub and GitVerse to build and publish the archive on both platforms. The tag version must match `VERSION` in the tagged snapshot. [Release publishing and recovery](https://simpleunion-space.github.io/repo-templates/development_EN/#release-publishing)
 
-The shared Make targets are `help`, `verify`, `build`, `tests`, `up`, and `down`. `build` uses the profile's build Compose file or `BUILD_COMPOSE_FILE`. A build only applies when that file exists. `CONFIG=Release` selects Release instead of Debug. `up/down` call Compose directly for `local` by default, and `ENV=local_docker` selects a rebuild on startup. Catalog-only targets are `generate`, `update-plan`, `update-apply`, and `update-recover`.
+The shared Make targets are `help`, `verify`, `build`, `tests`, `up`, and `down`. Containerized builds use the profile's build Compose file or `BUILD_COMPOSE_FILE`. Unity CLI runs Unity builds on the host. `CONFIG=Release` selects the Release configuration. `up/down` call Compose and `ENV=local_docker` enables a rebuild on startup. Catalog-only targets are `generate`, `update-plan`, `update-apply`, and `update-recover`.
 
 Final reports go to reports/<check>/<run>/report.md. XML, JSON and logs belong in .tmp/. The Ansible profile documents the optional Local VM integration.

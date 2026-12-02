@@ -83,7 +83,10 @@ class GitWorktreeTests(unittest.TestCase):
             f"gitdir: {root / 'unmounted/.git/worktrees/checkout'}\n", encoding="utf-8"
         )
         (checkout / "templates.json").write_text(
-            '{"schemaVersion":1,"contract":{"pathRequirements":'
+            '{"schemaVersion":1,"source":"working-tree",'
+            '"templates":[{"profile":"base","version":"1.0.6"}],'
+            '"generation":{"mode":"profiles","name":"Demo","profiles":["base"]},'
+            '"contract":{"pathRequirements":'
             '[{"path":"README.md","kind":"file","status":"required"}]}}',
             encoding="utf-8",
         )

@@ -1,9 +1,24 @@
-"""Make a skipped test an explicit incomplete-coverage failure."""
+"""Reject skipped and expected-failure results independently of pytest output."""
 
 
-def pytest_sessionfinish(session, exitstatus):
-    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
-    skipped = reporter.stats.get("skipped", []) if reporter else []
-    if skipped:
-        print(f"Coverage incomplete: {len(skipped)} tests were skipped.")
-        session.exitstatus = 1
+class IncompleteTests:
+    def __init__(self):
+        self.skipped = set()
+
+    def pytest_collectreport(self, report):
+        if report.skipped:
+            self.skipped.add(report.nodeid)
+
+    def pytest_runtest_logreport(self, report):
+        if report.skipped or hasattr(report, "wasxfail"):
+            self.skipped.add(report.nodeid)
+
+    def pytest_sessionfinish(self, session, exitstatus):
+        if self.skipped:
+            print(f"Coverage incomplete: {len(self.skipped)} skipped or expected-failure results.")
+            if not exitstatus:
+                session.exitstatus = 1
+
+
+def pytest_configure(config):
+    config.pluginmanager.register(IncompleteTests())

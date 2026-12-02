@@ -1,11 +1,12 @@
-"""Publish verified catalog assets on GitHub and GitVerse."""
+"""Publish the catalog archive of a named release on GitHub and GitVerse."""
 
-import hashlib
 import json
 import os
 import re
+from http.client import IncompleteRead
 from itertools import count
-from urllib.error import HTTPError
+from time import sleep
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote, unquote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
@@ -13,6 +14,9 @@ from uuid import uuid4
 RELEASE_HOSTS = ("github", "gitverse")
 GITHUB_UPLOAD_BASE = "https://uploads.github.com"
 GITVERSE_API_BASE = "https://api.gitverse.ru"
+TRANSIENT_STATUS = frozenset({429, 500, 502, 503, 504})
+PEER_COMPARE_ATTEMPTS = 8
+PEER_COMPARE_DELAY = 15
 
 
 class ApiError(ValueError):
@@ -21,6 +25,11 @@ class ApiError(ValueError):
         self.code = code
         detail = f"HTTP {status}, {code}" if code else f"HTTP {status}"
         super().__init__(f"{method} {url} failed ({detail})")
+
+
+TRANSPORT_ERRORS = (URLError, TimeoutError, ConnectionError, IncompleteRead)
+REQUEST_ERRORS = (ApiError, *TRANSPORT_ERRORS)
+MUTATION_ERRORS = (*REQUEST_ERRORS, json.JSONDecodeError)
 
 
 class DownloadRedirects(HTTPRedirectHandler):
@@ -36,7 +45,7 @@ class DownloadRedirects(HTTPRedirectHandler):
 
 class Api:
     def __init__(self, base, credential, *, accept):
-        if not credential.strip():
+        if credential is not None and not credential.strip():
             raise ValueError("The release credential is empty")
         self.base = base
         self.credential = credential
@@ -45,13 +54,24 @@ class Api:
 
     def request(self, method, path, *, data=None, content_type=None, accept=None, base=None):
         base = base or self.base
+        attempts = 3 if method == "GET" else 1
+        for attempt in range(attempts):
+            try:
+                return self.request_once(method, path, data, content_type, accept, base)
+            except REQUEST_ERRORS as error:
+                if attempt + 1 == attempts or not transient(error):
+                    raise
+                sleep(2**attempt)
+
+    def request_once(self, method, path, data, content_type, accept, base):
         request = Request(f"{base}{path}", data=data, method=method)
-        request.add_unredirected_header("Authorization", self.credential)
+        if self.credential is not None:
+            request.add_unredirected_header("Authorization", self.credential)
         request.add_header("Accept", accept or self.accept)
         if content_type:
             request.add_header("Content-Type", content_type)
         try:
-            with self.opener.open(request, timeout=120) as response:
+            with self.opener.open(request, timeout=30 if method == "GET" else 120) as response:
                 return response.read()
         except HTTPError as error:
             code = None
@@ -96,6 +116,20 @@ def component(value):
     return quote(str(value), safe="")
 
 
+def transient(error):
+    if isinstance(error, ApiError):
+        return error.status in TRANSIENT_STATUS
+    return isinstance(error, TRANSPORT_ERRORS)
+
+
+def ambiguous_mutation(error):
+    return (
+        transient(error)
+        or isinstance(error, json.JSONDecodeError)
+        or (isinstance(error, ApiError) and error.status in {409, 422})
+    )
+
+
 def is_prerelease(tag):
     return "-" in tag.split("+", 1)[0]
 
@@ -105,24 +139,6 @@ def selected_release(records, tag):
     if len(matches) > 1:
         raise ValueError(f"Multiple releases use {tag}")
     return matches[0] if matches else None
-
-
-def matching_files(files, records, digest, *, names=None):
-    """Return missing artifacts and reject duplicate names or conflicting contents."""
-    pending = []
-    for file, expected in files.items():
-        name = names[file] if names else file.name
-        matches = [record for record in records if record["name"] == name]
-        if not matches:
-            pending.append(file)
-        elif len(matches) != 1 or digest(matches[0]) != expected:
-            raise ValueError(f"Conflicting release asset: {name}")
-    return pending
-
-
-def require_complete(missing):
-    if missing:
-        raise ValueError("Missing release assets: " + ", ".join(file.name for file in missing))
 
 
 def release_page(api, path, page=1):
@@ -205,19 +221,85 @@ def gitverse_asset_path(asset, path):
     return f"{path}/assets/{component(asset['id'])}/download"
 
 
-def publish_draft_host(host, tag, commit, files, verify_tag):
+def compare_github_archive(repository, tag, filename, expected):
+    """Compare the public GitHub archive when the peer release is available."""
+    project = repo_path(repository).removeprefix("/repos")
+    route = f"{project}/releases/download/{component(tag)}/{component(filename)}"
+    api = Api("https://github.com", None, accept="application/octet-stream")
+    try:
+        contents = api.request("GET", route)
+    except REQUEST_ERRORS as error:
+        if not transient(error) and not (
+            isinstance(error, ApiError) and error.status in {403, 404}
+        ):
+            raise
+        return False
+    if contents != expected:
+        raise ValueError(f"GitHub and GitVerse archives differ for {tag}")
+    print(f"GitHub and GitVerse archives match for {tag}.")
+    return True
+
+
+def gitverse_published_archive(api, repository, tag, filename):
+    releases = f"{repository}/releases"
+    release = gitverse_release_by_tag(api, releases, tag)
+    if release is None or release["draft"]:
+        return None
+    assets = [asset for asset in release.get("assets", []) if asset["name"] == filename]
+    if not assets:
+        return None
+    if len(assets) > 1:
+        raise ValueError(f"GitVerse release {tag} has multiple copies of {filename}")
+    path = f"{releases}/{component(release['id'])}"
+    return api.request("GET", gitverse_asset_path(assets[0], path))
+
+
+def compare_published_archives(tag, filename):
+    """Verify both published attachments, allowing either platform to finish first."""
+    api, repository = release_api("gitverse")
+    peer = os.environ["GITVERSE_REPOSITORY"]
+    expected = None
+    for attempt in range(PEER_COMPARE_ATTEMPTS):
+        if expected is None:
+            expected = gitverse_published_archive(api, repository, tag, filename)
+        if expected is not None and compare_github_archive(peer, tag, filename, expected):
+            return
+        if attempt + 1 < PEER_COMPARE_ATTEMPTS:
+            sleep(PEER_COMPARE_DELAY)
+    missing = "GitVerse" if expected is None else "GitHub"
+    raise ValueError(
+        f"{missing} archive unavailable for {tag}. Run the GitVerse compare mode once it is published."
+    )
+
+
+def upload_asset(api, github, upload_path, name, file):
+    destination = f"{upload_path}?{urlencode({'name': name})}"
+    if github:
+        api.request(
+            "POST",
+            destination,
+            base=GITHUB_UPLOAD_BASE,
+            data=file.read_bytes(),
+            content_type="application/octet-stream",
+        )
+    else:
+        api.upload(destination, "attachment", file, name=name)
+
+
+def publish_draft_host(host, tag, file):
     github = host == "github"
     api, repository = release_api(host)
     releases = f"{repository}/releases"
-    if github:
-        release = selected_release(listed_releases(api, releases), tag)
-    else:
-        release = gitverse_release_by_tag(api, releases, tag)
+
+    def find_release():
+        if github:
+            return selected_release(listed_releases(api, releases), tag)
+        return gitverse_release_by_tag(api, releases, tag)
+
+    release = find_release()
     if release is None:
-        verify_tag()
         draft = {
             "tag_name": tag,
-            "target_commitish": commit,
             "name": tag,
             "draft": True,
             "prerelease": is_prerelease(tag),
@@ -225,13 +307,13 @@ def publish_draft_host(host, tag, commit, files, verify_tag):
         if github:
             draft["generate_release_notes"] = True
         else:
-            draft["body"] = f"Catalog release {tag} ({commit})."
+            draft["body"] = f"Catalog release {tag}."
         try:
             release = api.json("POST", releases, draft)
-        except ApiError as error:
-            if github or error.status != 409:
+        except MUTATION_ERRORS as error:
+            if not ambiguous_mutation(error):
                 raise
-            release = gitverse_release_by_tag(api, releases, tag)
+            release = find_release()
             if release is None:
                 raise
         else:
@@ -241,53 +323,78 @@ def publish_draft_host(host, tag, commit, files, verify_tag):
     release_id = release["id"]
     path = f"{releases}/{component(release_id)}"
 
-    def digest(asset):
-        checksum = asset.get("digest") or ""
-        if checksum.startswith("sha256:"):
-            return checksum.removeprefix("sha256:")
+    def refresh():
+        result = api.json("GET", path)
+        if result["id"] != release_id or result["tag_name"] != tag:
+            raise ValueError(f"Unexpected release for {tag}")
+        return result
+
+    expected = file.read_bytes()
+
+    def matching_archive(assets):
+        matches = [asset for asset in assets if asset["name"] == file.name]
+        if not matches:
+            return False
+        if len(matches) != 1:
+            raise ValueError(f"Conflicting release asset: {file.name}")
+        asset = matches[0]
         download = (
             f"{releases}/assets/{component(asset['id'])}"
             if github
             else gitverse_asset_path(asset, path)
         )
         accept = "application/octet-stream" if github else None
-        return hashlib.sha256(api.request("GET", download, accept=accept)).hexdigest()
+        if api.request("GET", download, accept=accept) != expected:
+            raise ValueError(f"Conflicting release asset: {file.name}")
+        return True
 
-    # GitVerse requires an extension on every attachment name.
-    names = {file: file.name if github or file.suffix else f"{file.name}.txt" for file in files}
-    missing = matching_files(files, release.get("assets", []), digest, names=names)
+    assets = list(release.get("assets", []))
+    if github and release["draft"]:
+        # A failed GitHub upload may leave an empty starter placeholder.
+        for asset in assets.copy():
+            if (
+                asset["name"] == file.name
+                and asset.get("state") == "starter"
+                and asset.get("size") == 0
+            ):
+                try:
+                    api.request("DELETE", f"{releases}/assets/{component(asset['id'])}")
+                except ApiError as error:
+                    if error.status != 404:
+                        raise
+                assets.remove(asset)
+    present = matching_archive(assets)
     if not release["draft"]:
-        require_complete(missing)
+        if not present:
+            raise ValueError(f"Missing release archive: {file.name}")
         return
-    upload_path = github_upload_path(release, path) if github and missing else f"{path}/assets"
-    for file in missing:
-        verify_tag()
-        name = names[file]
-        destination = f"{upload_path}?{urlencode({'name': name})}"
-        if github:
-            api.request(
-                "POST",
-                destination,
-                base=GITHUB_UPLOAD_BASE,
-                data=file.read_bytes(),
-                content_type="application/octet-stream",
-            )
-        else:
-            api.upload(destination, "attachment", file, name=name)
-    release = api.json("GET", path)
-    if release["id"] != release_id or release["tag_name"] != tag:
-        raise ValueError(f"Unexpected release for {tag}")
-    require_complete(matching_files(files, release["assets"], digest, names=names))
+    if not present:
+        upload_path = github_upload_path(release, path) if github else f"{path}/assets"
+        try:
+            upload_asset(api, github, upload_path, file.name, file)
+        except MUTATION_ERRORS as error:
+            if not ambiguous_mutation(error):
+                raise
+            if not matching_archive(refresh()["assets"]):
+                raise
+    release = refresh()
+    if not matching_archive(release["assets"]):
+        raise ValueError(f"Missing release archive: {file.name}")
     if release["draft"]:
-        verify_tag()
-        published = api.json("PATCH", path, {"draft": False})
+        try:
+            published = api.json("PATCH", path, {"draft": False})
+        except MUTATION_ERRORS as error:
+            if not ambiguous_mutation(error):
+                raise
+            published = refresh()
+            if published["draft"]:
+                raise
         if published["id"] != release_id or published["tag_name"] != tag or published["draft"]:
             raise ValueError(f"Release {tag} was not confirmed as published")
 
 
-def publish(host, tag, commit, files, verify_tag):
+def publish(host, tag, file):
     if host not in RELEASE_HOSTS:
         raise ValueError(f"Unsupported release host: {host}")
-    verify_tag()
-    publish_draft_host(host, tag, commit, files, verify_tag)
+    publish_draft_host(host, tag, file)
     print(f"Verified published release {tag} on {host}")

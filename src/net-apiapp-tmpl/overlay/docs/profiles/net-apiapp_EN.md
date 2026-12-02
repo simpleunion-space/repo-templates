@@ -5,4 +5,4 @@ Adds a minimal ASP.NET Core HTTP API with `/health` and an integration test. In 
 The profile can be combined with any .NET branch profile, including `net-webapp`, `net-workerapp`, `net-desktopapp`, `net-unity`, and `net-library`. The shared .NET foundation is applied once; the API joins the root solution and runtime Compose stack.
 
 
-The default project name is `<repository-name>.Api`; override it with `--apiapp-name` (PowerShell: `-ApiAppName`).
+The default project name is `<repository-name>.Api`. To override it during repository creation, pass `APIAPP_NAME=<name>` to the catalog's `generate` target.

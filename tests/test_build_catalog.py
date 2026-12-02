@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import re
@@ -6,53 +7,85 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from contextlib import redirect_stderr
+from functools import partial
+from html.parser import HTMLParser
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
+from threading import Thread
+from unittest.mock import patch
+from urllib.parse import unquote, urljoin, urlsplit
 
+from tools import build_catalog as catalog_builder
 from tools.build_catalog import (
     ARCHIVE_NAME,
     ARCHIVE_ROOT,
     ARTIFACT_TYPE,
-    CHECKSUMS_NAME,
+    INVENTORY_HEADER,
+    INVENTORY_NAME,
     MANIFEST_NAME,
     MANIFEST_SCHEMA_VERSION,
     PROFILES,
     build_catalog_assets,
-    sha256_file,
 )
+from tools.scripts import build as catalog_build
+from tools.scripts.build_output import staged_build, staged_outputs
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class PageLinks(HTMLParser):
+    def __init__(self, path):
+        super().__init__()
+        self.anchors = set()
+        self.links = []
+        self.feed(path.read_text(encoding="utf-8"))
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        if anchor := values.get("id"):
+            self.anchors.add(anchor)
+        self.links.extend(value for key, value in attrs if key in {"href", "src"} and value)
+
+
 class CatalogBuildTests(unittest.TestCase):
+    def setUp(self):
+        (ROOT / ".tmp").mkdir(exist_ok=True)
+
+    def write_inventory(self, root, paths):
+        inventory = root / INVENTORY_NAME
+        inventory.parent.mkdir(parents=True, exist_ok=True)
+        inventory.write_text(
+            "\n".join((INVENTORY_HEADER, INVENTORY_NAME, *paths)) + "\n",
+            encoding="utf-8",
+        )
+
     def test_local_catalog_assets_are_deterministic_and_describe_all_profiles(
         self,
     ) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
             temporary_root = Path(temporary)
             first = build_catalog_assets(ROOT, temporary_root / "first")
-            second = build_catalog_assets(ROOT, temporary_root / "second")
+            with tarfile.open(first.archive, mode="r:gz") as package:
+                package.extractall(temporary_root, filter="data")
+            second = build_catalog_assets(temporary_root / ARCHIVE_ROOT, temporary_root / "second")
 
             self.assertEqual(first.archive.read_bytes(), second.archive.read_bytes())
             self.assertEqual(first.manifest.read_bytes(), second.manifest.read_bytes())
-            self.assertEqual(
-                first.checksums.read_bytes(),
-                second.checksums.read_bytes(),
-            )
-
             manifest = json.loads(first.manifest.read_text(encoding="utf-8"))
-            self.assertEqual(ARTIFACT_TYPE, manifest["artifact_type"])
-            self.assertEqual(MANIFEST_SCHEMA_VERSION, manifest["schema_version"])
-            self.assertNotIn("commit", manifest)
-            self.assertNotIn("tag", manifest)
-            self.assertNotIn("timestamp", manifest)
+            version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
             self.assertEqual(
-                list(PROFILES),
-                [profile["name"] for profile in manifest["profiles"]],
+                {
+                    "artifact_type": ARTIFACT_TYPE,
+                    "profiles": [{"name": profile, "version": version} for profile in PROFILES],
+                    "schema_version": MANIFEST_SCHEMA_VERSION,
+                    "version": version,
+                },
+                manifest,
             )
-            self.assertTrue(manifest["catalog_content_sha256"])
-            self.assertTrue(
-                all(profile["content_sha256"] for profile in manifest["profiles"]),
+            self.assertEqual(
+                {ARCHIVE_NAME, MANIFEST_NAME},
+                {path.name for path in first.archive.parent.iterdir()},
             )
 
             with tarfile.open(first.archive, mode="r:gz") as package:
@@ -67,19 +100,10 @@ class CatalogBuildTests(unittest.TestCase):
                     all(member.mtime == 0 for member in package.getmembers()),
                 )
 
-            self.assertEqual(
-                [
-                    f"{sha256_file(first.archive)}  {ARCHIVE_NAME}",
-                    f"{sha256_file(first.manifest)}  {MANIFEST_NAME}",
-                ],
-                first.checksums.read_text(encoding="utf-8").splitlines(),
-            )
-            self.assertEqual(CHECKSUMS_NAME, first.checksums.name)
-
-    def test_builder_runs_without_a_git_directory_and_hashes_content_changes(
+    def test_builder_runs_without_a_git_directory_and_archives_content_changes(
         self,
     ) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
             temporary_root = Path(temporary)
             catalog = temporary_root / "catalog"
             template = catalog / "src" / "alpha-tmpl"
@@ -87,6 +111,8 @@ class CatalogBuildTests(unittest.TestCase):
             template.joinpath("marker.txt").write_text("one\n", encoding="utf-8")
             catalog.joinpath("README.md").write_text("Catalog\n", encoding="utf-8")
             catalog.joinpath("VERSION").write_text("1.0.0\n", encoding="utf-8")
+            self.write_inventory(catalog, ["README.md", "VERSION", "src/alpha-tmpl/marker.txt"])
+            catalog.joinpath(".env").write_text("test-only confidential marker", encoding="utf-8")
             generated = catalog / "release-assets"
             generated.mkdir()
             generated.joinpath("ignored.txt").write_text(
@@ -106,12 +132,7 @@ class CatalogBuildTests(unittest.TestCase):
                 profiles=("alpha",),
             )
 
-            before_manifest = json.loads(before.manifest.read_text(encoding="utf-8"))
-            after_manifest = json.loads(after.manifest.read_text(encoding="utf-8"))
-            self.assertNotEqual(
-                before_manifest["catalog_content_sha256"],
-                after_manifest["catalog_content_sha256"],
-            )
+            self.assertEqual(before.manifest.read_bytes(), after.manifest.read_bytes())
             self.assertNotEqual(before.archive.read_bytes(), after.archive.read_bytes())
             self.assertFalse((catalog / ".git").exists())
             with tarfile.open(before.archive, mode="r:gz") as package:
@@ -119,9 +140,206 @@ class CatalogBuildTests(unittest.TestCase):
                     f"{ARCHIVE_ROOT}/release-assets/ignored.txt",
                     package.getnames(),
                 )
+                self.assertNotIn(f"{ARCHIVE_ROOT}/.env", package.getnames())
+
+    def test_inventory_rejects_secret_paths_and_links(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+            root = Path(temporary)
+            (root / "VERSION").write_text("1.0.0\n", encoding="utf-8")
+            for name in (".env", "nested/activation.UlF", "nested/CON.txt", "../outside"):
+                self.write_inventory(root, ["VERSION", name])
+                with self.assertRaisesRegex(ValueError, "snapshot inventory path"):
+                    build_catalog_assets(root, root / "assets", profiles=())
+            alias = root / "Alias"
+            try:
+                alias.symlink_to(root / "VERSION")
+            except OSError:
+                self.skipTest("This filesystem cannot create a test symlink.")
+            self.write_inventory(root, ["VERSION", "Alias"])
+            with self.assertRaisesRegex(ValueError, "Unsafe snapshot input"):
+                build_catalog_assets(root, root / "assets", profiles=())
+
+    def test_inventory_allows_env_example(self):
+        data = f"{INVENTORY_HEADER}\n{INVENTORY_NAME}\n.env.example\n".encode()
+        self.assertIn(".env.example", catalog_builder.parse_inventory(data))
+
+    def test_snapshot_manifest_uses_the_archived_version(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+            root = Path(temporary)
+            (root / "VERSION").write_bytes(b"1.0.0\n")
+            self.write_inventory(root, ["VERSION"])
+            read_input = catalog_builder.read_input
+
+            def read_then_edit(catalog, name):
+                result = read_input(catalog, name)
+                if name == "VERSION":
+                    (root / "VERSION").write_bytes(b"2.0.0\n")
+                return result
+
+            with patch.object(catalog_builder, "read_input", side_effect=read_then_edit) as read:
+                assets = build_catalog_assets(root, root / "assets", profiles=())
+            self.assertEqual(1, sum(call.args[1] == "VERSION" for call in read.call_args_list))
+            with tarfile.open(assets.archive, mode="r:gz") as package:
+                version = package.extractfile(f"{ARCHIVE_ROOT}/VERSION").read().decode().strip()
+            manifest = json.loads(assets.manifest.read_text(encoding="utf-8"))
+            self.assertEqual("1.0.0", version)
+            self.assertEqual(version, manifest["version"])
+
+    def test_invalid_snapshot_version_preserves_previous_assets(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+            root = Path(temporary)
+            source = root / "VERSION"
+            source.write_bytes(b"1.0.0\n")
+            self.write_inventory(root, ["VERSION"])
+            assets = build_catalog_assets(root, root / "assets", profiles=())
+            expected = (assets.archive.read_bytes(), assets.manifest.read_bytes())
+            source.write_bytes(b"not-a-version\n")
+            with self.assertRaisesRegex(ValueError, "Invalid catalog SemVer"):
+                build_catalog_assets(root, root / "assets", profiles=())
+            self.assertEqual(expected, (assets.archive.read_bytes(), assets.manifest.read_bytes()))
+
+    def test_build_cleanup_failure_retains_the_original_result(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+            root = Path(temporary).resolve()
+            destination = root / "artifact"
+            destination.mkdir()
+            (destination / "contents").write_bytes(b"previous")
+            work = root / ".artifact.build"
+            report = io.StringIO()
+            with (
+                patch("tools.scripts.build_output.shutil.rmtree", side_effect=PermissionError),
+                redirect_stderr(report),
+                staged_outputs(work, {"artifact": destination}) as stage,
+            ):
+                (stage / "artifact").mkdir()
+                (stage / "artifact/contents").write_bytes(b"new")
+            self.assertEqual(b"new", (destination / "contents").read_bytes())
+            self.assertIn("Could not remove build staging", report.getvalue())
+            self.assertNotIn("Build recovery required", report.getvalue())
+            with (
+                patch("tools.scripts.build_output.shutil.rmtree", side_effect=PermissionError),
+                redirect_stderr(report),
+                self.assertRaisesRegex(ValueError, "original failure"),
+                staged_outputs(root / ".other.build", {"artifact": root / "other"}),
+            ):
+                raise ValueError("original failure")
+            self.assertEqual(b"new", (destination / "contents").read_bytes())
+
+    def test_build_rollback_restores_both_previous_artifacts(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+            output = Path(temporary).resolve()
+            destinations = catalog_build.build_destinations(output, "Release")
+            for component, destination in destinations.items():
+                destination.mkdir()
+                (destination / "contents").write_text(f"old {component}", encoding="utf-8")
+            rename = Path.rename
+            work = output / ".catalog-release.build"
+
+            def interrupt_after_move(path, target):
+                result = rename(path, target)
+                if path == destinations["site"] and target == work / "previous" / "site":
+                    raise KeyboardInterrupt("fixture: after moving previous site")
+                return result
+
+            with (
+                patch.object(Path, "rename", new=interrupt_after_move),
+                self.assertRaisesRegex(KeyboardInterrupt, "moving previous site"),
+                staged_outputs(work, destinations) as stage,
+            ):
+                for component in destinations:
+                    candidate = stage / component
+                    candidate.mkdir()
+                    (candidate / "contents").touch()
+            for component, destination in destinations.items():
+                self.assertEqual(
+                    f"old {component}", (destination / "contents").read_text(encoding="utf-8")
+                )
+            self.assertFalse(work.exists())
+
+    def test_build_recovers_after_process_exit_at_each_rename(self):
+        script = """
+import os, sys
+from pathlib import Path
+from tools.scripts.build_output import staged_outputs
+root = Path(sys.argv[1])
+remaining = int(sys.argv[2])
+rename = Path.rename
+def interrupt_after_move(path, target):
+    global remaining
+    result = rename(path, target)
+    remaining -= 1
+    if not remaining:
+        os._exit(73)
+    return result
+Path.rename = interrupt_after_move
+with staged_outputs(root / '.catalog.build', {'catalog': root / 'catalog', 'site': root / 'site'}) as stage:
+    for name in ('catalog', 'site'):
+        candidate = stage / name
+        candidate.mkdir()
+        (candidate / 'new').touch()
+"""
+        for point in range(1, 5):
+            with (
+                self.subTest(point=point),
+                tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary,
+            ):
+                output = Path(temporary).resolve()
+                destinations = {component: output / component for component in ("catalog", "site")}
+                for destination in destinations.values():
+                    destination.mkdir()
+                    (destination / "old").touch()
+                result = subprocess.run(
+                    [sys.executable, "-c", script, str(output), str(point)],
+                    cwd=ROOT,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(73, result.returncode, result.stderr)
+                work = output / ".catalog.build"
+                with staged_outputs(work, destinations) as stage:
+                    for component, destination in destinations.items():
+                        self.assertTrue((destination / "old").is_file())
+                        candidate = stage / component
+                        candidate.mkdir()
+                        (candidate / "rebuilt").touch()
+                self.assertFalse(work.exists())
+                for destination in destinations.values():
+                    self.assertEqual(["rebuilt"], [p.name for p in destination.iterdir()])
+
+    def test_profile_build_serializes_same_output_and_preserves_previous(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+            output = Path(temporary).resolve() / "release"
+            output.mkdir()
+            (output / "old").touch()
+            with (
+                self.assertRaisesRegex(ValueError, "Cannot acquire build lock"),
+                staged_build(output) as candidate,
+            ):
+                (candidate / "new").touch()
+                with staged_build(output):
+                    self.fail("a concurrent build acquired the lock")
+            self.assertEqual(["old"], [p.name for p in output.iterdir()])
+
+    def test_build_rejects_a_symlinked_component_parent(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+            root = Path(temporary)
+            (root / "safe").mkdir()
+            try:
+                (root / "site").symlink_to(root / "safe", target_is_directory=True)
+            except OSError:
+                self.skipTest("This filesystem cannot create a test symlink.")
+            with self.assertRaisesRegex(ValueError, "Invalid build destination"):
+                catalog_build.build_destinations(root, "Debug")
+
+    def test_bilingual_changelog_sources_match_site_pages(self):
+        for suffix in ("", "_EN"):
+            with self.subTest(suffix=suffix):
+                original = (ROOT / f"CHANGELOG{suffix}.md").read_text(encoding="utf-8")
+                page = (ROOT / "docs" / f"changelog{suffix}.md").read_text(encoding="utf-8")
+                self.assertEqual(original.strip(), page.split("---\n", 2)[2].strip())
 
     def test_jekyll_builds_the_bilingual_pages_site(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
             for baseurl in ("", "/repo-templates"):
                 with self.subTest(baseurl=baseurl):
                     site = Path(temporary) / (baseurl.strip("/") or "root")
@@ -134,8 +352,15 @@ class CatalogBuildTests(unittest.TestCase):
                             self.assertFalse((site / f"{route}.md").exists(), route)
                     for russian, english in (
                         ("", "index_EN/"),
+                        ("overview/", "overview-en/"),
                         ("architecture/", "architecture_EN/"),
                         ("changelog/", "changelog_EN/"),
+                        ("development/", "development_EN/"),
+                        ("experimental-generator/", "experimental-generator_EN/"),
+                        ("root-coverage/", "root-coverage_EN/"),
+                        ("template-adoption/", "template-adoption_EN/"),
+                        ("template-update/", "template-update_EN/"),
+                        ("tools/", "tools_EN/"),
                     ):
                         for page, language, alternate, alternate_lang in (
                             (russian, "ru", english, "en"),
@@ -155,22 +380,110 @@ class CatalogBuildTests(unittest.TestCase):
                                 page,
                             )
 
-                    for page in site.rglob("*.html"):
+                    pages = {page: PageLinks(page) for page in site.rglob("*.html")}
+                    self.check_readme_links(site, pages)
+                    for page, page_links in pages.items():
                         page_path = page.relative_to(site).as_posix()
                         origin = f"https://pages.example.test{baseurl}/{page_path}"
-                        for link in re.findall(
-                            r'(?:href|src)="([^"]+)"', page.read_text(encoding="utf-8")
-                        ):
+                        for link in page_links.links:
                             url = urlsplit(urljoin(origin, link))
                             if url.netloc != "pages.example.test":
                                 continue
                             self.assertTrue(url.path.startswith(f"{baseurl}/"), (page_path, link))
-                            local_path = url.path.removeprefix(f"{baseurl}/")
+                            local_path = unquote(url.path.removeprefix(f"{baseurl}/"))
                             self.assertNotEqual(".md", Path(local_path).suffix, (page_path, link))
                             target = site / local_path
                             if url.path.endswith("/"):
                                 target /= "index.html"
                             self.assertTrue(target.is_file(), (page_path, link, target))
+                            if url.fragment and target in pages:
+                                self.assertIn(
+                                    unquote(url.fragment), pages[target].anchors, (page_path, link)
+                                )
+
+                    stylesheet = (site / "assets/docs.css").read_text(encoding="utf-8")
+                    light = stylesheet.split("}", 1)[0]
+                    dark_manual = stylesheet.split(':root[data-theme="dark"] {', 1)[1].split(
+                        "}", 1
+                    )[0]
+                    dark_system = stylesheet.split(":root:not([data-theme]) {", 1)[1].split("}", 1)[
+                        0
+                    ]
+                    declarations = r"(--[a-z-]+):\s*(#[\da-f]+)\s*;"
+                    light_palette = dict(re.findall(declarations, light))
+                    dark_palette = dict(re.findall(declarations, dark_manual))
+                    self.assertTrue({"--page", "--surface", "--ink"} <= light_palette.keys())
+                    self.assertEqual(light_palette.keys(), dark_palette.keys())
+                    self.assertEqual(dark_palette, dict(re.findall(declarations, dark_system)))
+
+    def check_readme_links(self, site, pages):
+        hosts = {"simpleunion-space.github.io", "simpleunion-space.gitverse.site"}
+        for name in ("README.md", "README_EN.md"):
+            readme = (ROOT / name).read_text(encoding="utf-8")
+            found = set()
+            for href in re.findall(r"\]\(([^\s)]+)\)", readme):
+                link = urlsplit(href)
+                if link.netloc in hosts:
+                    found.add(link.netloc)
+                    relative = link.path.removeprefix("/repo-templates/")
+                    self.assertNotEqual(link.path, relative, href)
+                    target = site / relative / "index.html"
+                    self.assertIn(target, pages, (name, href))
+                    if link.fragment:
+                        self.assertIn(unquote(link.fragment), pages[target].anchors, (name, href))
+                elif not link.scheme and not link.netloc:
+                    self.assertTrue((ROOT / unquote(link.path)).is_file(), (name, href))
+            self.assertEqual(hosts, found, name)
+
+    @unittest.skipUnless(os.environ.get("TEMPLATE_BROWSER_TESTS") == "1", "opt-in Chromium check")
+    def test_jekyll_theme_in_browser(self) -> None:
+        from playwright.sync_api import sync_playwright
+
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+            site = Path(temporary) / "repo-templates"
+            build = self.run_jekyll(site, "/repo-templates")
+            self.assertEqual(0, build.returncode, build.stdout + build.stderr)
+            handler = partial(SimpleHTTPRequestHandler, directory=temporary)
+            with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+                thread = Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                address = f"http://127.0.0.1:{server.server_port}/repo-templates/"
+                background_color = "el => getComputedStyle(el).backgroundColor"
+                try:
+                    with sync_playwright() as playwright:
+                        browser = playwright.chromium.launch()
+                        page = browser.new_page(
+                            color_scheme="dark", viewport={"width": 390, "height": 844}
+                        )
+                        page.goto(address + "template-update/")
+                        selector = page.locator("#site-theme")
+                        self.assertEqual("system", selector.input_value())
+                        self.assertEqual(
+                            "rgb(24, 34, 49)",
+                            page.locator("main").evaluate(background_color),
+                        )
+                        selector.select_option("light")
+                        page.get_by_role("link", name="English", exact=True).click()
+                        self.assertTrue(page.url.endswith("/template-update_EN/"))
+                        page.reload()
+                        self.assertEqual("light", selector.input_value())
+                        self.assertEqual(
+                            "rgb(255, 255, 255)",
+                            page.locator("main").evaluate(background_color),
+                        )
+                        self.assertTrue(
+                            page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                        )
+                        no_script = browser.new_page(color_scheme="dark", java_script_enabled=False)
+                        no_script.goto(address)
+                        self.assertFalse(no_script.locator("#site-theme").is_visible())
+                        self.assertEqual(
+                            "rgb(24, 34, 49)",
+                            no_script.locator("main").evaluate(background_color),
+                        )
+                finally:
+                    server.shutdown()
+                    thread.join()
 
     @unittest.skipIf(os.name == "nt", "the executable Python Jekyll fixture uses a POSIX shebang")
     def test_build_script_isolates_outputs_and_rejects_invalid_path(self) -> None:

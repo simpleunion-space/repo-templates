@@ -1,5 +1,3 @@
 # Профиль `python-library`
 
-Профиль добавляет отдельный Python-компонент в `src/library` со своим `pyproject.toml`, тестами в `tests/library` и результатом сборки в `builds/library/<config>`. Он может использовать `python-library`, если этот профиль выбран вместе с приложением.
-
-Reusable Python library with isolated tests and wheel output.
+Профиль добавляет Python-библиотеку в `src/library` со своим `pyproject.toml`, тестами в `tests/library` и артефактами в `builds/library/<config>`. При генерации приложений из той же композиции в их зависимостях указывается версия выбранной библиотеки из её `pyproject.toml`.

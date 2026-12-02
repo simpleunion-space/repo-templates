@@ -1,12 +1,12 @@
-"""Check the template contract and the generated Unity project directories."""
+"""Validate the template contract and the generated Unity project configuration."""
 
-from pathlib import Path
-
+from dotnet_solution import dotnet_artifact_path
+from unity_project import verify_project
 from verify_template import verify
 
 if __name__ == "__main__":
-    verify()
-    root = Path("src/{{PRJ_NAME}}")
-    for name in ("Assets", "Packages", "ProjectSettings"):
-        if not (root / name).is_dir():
-            raise SystemExit(f"Required Unity directory is missing: {root / name}")
+    try:
+        verify(exclude=dotnet_artifact_path)
+        verify_project("{{PRJ_NAME}}")
+    except (OSError, ValueError) as error:
+        raise SystemExit(str(error)) from None

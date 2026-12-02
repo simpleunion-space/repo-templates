@@ -4,40 +4,45 @@ import os
 import subprocess
 from pathlib import Path
 
+from build_output import staged_build
+from dotnet_solution import solution_configurations, solution_projects
+
 
 def main():
     configuration = os.environ.get("TEMPLATE_BUILD_CONFIGURATION", "Debug")
     if configuration not in {"Debug", "Release"}:
         raise SystemExit(f"Unsupported build configuration: {configuration}")
-    source = Path("src")
-    projects = sorted(
-        path
-        for path in source.rglob("*.csproj")
-        if not {"bin", "obj"}.intersection(path.relative_to(source).parts[:-1])
-    )
-    if not projects:
+    solution = "{{PRJ_NAME}}.slnx"
+    selected = solution_configurations(solution, solution_projects(solution), configuration)
+    components = {}
+    for project in selected:
+        if project.parts[0] == "src":
+            components.setdefault(project.parts[1], []).append(project)
+    if not components:
         print("This .NET foundation has no selected components to build.")
-        return
-    subprocess.run(["dotnet", "restore", "{{PRJ_NAME}}.slnx"], check=True)
+        return 77
+    subprocess.run(["dotnet", "restore", solution, f"-p:Configuration={configuration}"], check=True)
     output_root = Path(os.environ.get("TEMPLATE_BUILD_OUTPUT", "builds"))
-    for project in projects:
-        component = project.relative_to(source).parts[0]
+    for component, projects in sorted(components.items()):
         output = output_root / component / configuration.lower()
-        output.mkdir(parents=True, exist_ok=True)
-        subprocess.run(
-            [
-                "dotnet",
-                "build",
-                str(project),
-                "--configuration",
-                configuration,
-                "--no-restore",
-                "--output",
-                str(output),
-            ],
-            check=True,
-        )
+        with staged_build(output) as staging:
+            for project in projects:
+                project_configuration, platform = selected[project]
+                subprocess.run(
+                    [
+                        "dotnet",
+                        "build",
+                        project.as_posix(),
+                        "--configuration",
+                        project_configuration,
+                        f"-p:Platform={platform}",
+                        "--no-restore",
+                        "--output",
+                        str(staging),
+                    ],
+                    check=True,
+                )
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

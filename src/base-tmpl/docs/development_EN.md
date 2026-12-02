@@ -11,15 +11,39 @@ tokens. At the root of a Git repository it checks the worktree and index
 with `git diff --check` and `git diff --cached --check`. If a valid linked
 worktree pointer leads to metadata the container cannot access, `verify`
 reports that it skipped the Git check and continues verifying the project.
+Required paths and explicitly managed paths use regular files and directories.
+Token scanning excludes local secrets and temporary files. Unspaced double
+braces around uppercase letters, digits, or underscores are reserved for the
+generator. Use spaces in literal documentation examples, as in `{{ EXAMPLE_NAME }}`.
 Profile checks follow. The generated project and a verification image supply
-everything needed. Cache the image before running without network access.
+everything needed. Make rebuilds the verification image when the Dockerfile changes.
+For offline verification, prepare the task and dependency images under their original
+Compose names and run `make -f make/Makefile verify VERIFY_BUILD=0`. This mode uses
+local images without pulling or building. It removes the isolated run's containers
+and networks and retains the prepared images.
 
 Extend the profile's `tools/scripts/verify.py` after the base check, or use
 `VERIFY_EXTRA_COMPOSE_FILE` for additional verification services.
 `BUILD_COMPOSE_FILE` and `TESTS_COMPOSE_FILE` select the build and test
 configurations. To add a build, create `tools/docker/build.yaml` or set
-`BUILD_COMPOSE_FILE` to another existing Compose file.
+`BUILD_COMPOSE_FILE` to another existing Compose file. Unity builds run through
+Unity CLI on the host and can run without a build Compose file.
 Make uses the host's Python interpreter, which can be selected with `PYTHON`.
+
+In check Compose files, use the `io.repo-template.role: task` label to identify
+jobs to run directly. Mark supporting services with `io.repo-template.role: helper`
+and reference them through `depends_on`. Files without these labels keep the
+legacy selection of services that are not dependencies. Use
+`condition: service_completed_successfully` for one-shot dependencies.
+Runs with dependencies use a dedicated Compose project. Make checks dependency
+completion after each task and removes supporting containers after the run.
+
+The base `tests` target discovers Python unittest modules under `tests/`,
+including nested directories. An empty suite with no test files produces a
+`SKIP` report with a reason. Test files with no collected cases or only skipped
+cases fail the check. Set `TESTS_COMPOSE_FILE` to use another test tool.
+Exit code 77 from a Compose task indicates a skip. The report lists any skipped
+tasks alongside the result of the remaining jobs.
 
 ## Environments
 

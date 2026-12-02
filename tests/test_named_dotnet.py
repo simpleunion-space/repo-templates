@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from xml.etree import ElementTree
 
 from tools.generators import generate_repository, named
 from tools.generators.manifest import DEFAULT_VERSIONS
@@ -12,6 +13,69 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class NamedDotnetTests(unittest.TestCase):
+    def test_repeated_component_names_do_not_change_xml_or_root_folders(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+            for name in ("src", "tests", "Project"):
+                with self.subTest(name=name):
+                    output = Path(temporary) / name
+                    named.generate(
+                        "Demo", [("net-library", name), ("net-library", "Other")], output
+                    )
+                    nodes = list(ElementTree.parse(output / "Demo.slnx").getroot())
+                    self.assertTrue(all(node.tag == "Project" for node in nodes))
+                    paths = {node.attrib["Path"] for node in nodes}
+                    self.assertEqual(
+                        {
+                            f"src/{name}/{name}.csproj",
+                            f"tests/{name}/{name}.Tests.csproj",
+                            "src/Other/Other.csproj",
+                            "tests/Other/Other.Tests.csproj",
+                        },
+                        paths,
+                    )
+                    self.assertTrue(all((output / path).is_file() for path in paths))
+
+    def test_components_cannot_use_ignored_output_directories(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+            output = Path(temporary) / "project"
+            for profile, name in (
+                ("net-library", "bin"),
+                ("net-workerapp", "Obj"),
+                ("python-apiapp", "dist"),
+            ):
+                with self.subTest(profile=profile, name=name):
+                    with self.assertRaisesRegex(ValueError, "ignored .* output directory"):
+                        named.generate("Demo", [(profile, name)], output)
+                    self.assertFalse(output.exists())
+            with self.assertRaisesRegex(ValueError, "APIAPP_NAME names an ignored"):
+                generate_repository.build_tree(
+                    ROOT, ["net-apiapp"], "Demo", output, DEFAULT_VERSIONS, api_name="Obj"
+                )
+            self.assertFalse(output.exists())
+
+    def test_ordinary_profiles_emit_qualified_names_for_framework_collisions(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+            repository = Path(temporary) / "project"
+            generate_repository.build_tree(
+                ROOT,
+                ["net-cliapp", "net-apiapp", "net-workerapp", "net-webapp"],
+                "Console",
+                repository,
+                DEFAULT_VERSIONS,
+                "Task",
+                "Worker",
+            )
+            for path, snippet in (
+                ("src/Console.CliApp/Program.cs", "global::System.Console.WriteLine"),
+                ("src/Worker/Program.cs", "AddHostedService<global::Worker.Worker>"),
+                ("tests/Task/HealthEndpointTests.cs", "global::System.Threading.Tasks.Task"),
+                (
+                    "src/Console.WebApp/Pages/Index.cshtml",
+                    "global::Console.WebApp.Pages.IndexModel",
+                ),
+            ):
+                self.assertIn(snippet, (repository / path).read_text(encoding="utf-8"))
+
     def test_multiple_types_and_default_library_references(self):
         components = [
             ("net-library", "SharedLib"),

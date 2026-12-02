@@ -1,15 +1,22 @@
-"""Run optional Python unit tests and lint the Salt states."""
+"""Run optional Python unit tests and lint the Salt states and pillars."""
 
 import subprocess
-import sys
 from pathlib import Path
 
+from run_unit_tests import NO_TESTS, run_project_tests
+
+
 if __name__ == "__main__":
-    if any(path.is_file() for path in Path("tests").rglob("test_*.py")):
-        subprocess.run(
-            [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"],
-            check=True,
-        )
-    else:
+    ran_tests = run_project_tests()
+    if not ran_tests:
         print("No Python unit tests found under tests; skipping unittest.")
-    raise SystemExit(subprocess.run(["salt-lint", "src/states"], check=False).returncode)
+    files = sorted(
+        path.as_posix()
+        for folder in ("src/states", "src/pillar")
+        for path in Path(folder).rglob("*.sls")
+        if path.is_file()
+    )
+    if files:
+        raise SystemExit(subprocess.run(["salt-lint", *files], check=False).returncode)
+    print("No .sls files found under src/states or src/pillar; skipping salt-lint.")
+    raise SystemExit(0 if ran_tests else NO_TESTS)

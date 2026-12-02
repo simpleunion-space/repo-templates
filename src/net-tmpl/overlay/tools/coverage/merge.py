@@ -27,13 +27,12 @@ def merge_reports(reports, sources, destination, identities):
             raise ValueError(f"OpenCover report has no modules: {report}")
         for module in items:
             module_name = module.findtext("ModuleName")
-            report_hash = module.get("hash")
-            module_hash = identities.get((str(report), module_name))
-            if not module_name or not report_hash or not module_hash:
+            module_contents = identities.get((str(report), module_name))
+            if not module_name or not module_contents:
                 raise ValueError(f"module identity missing in {report}")
-            if module_name in modules and modules[module_name] != module_hash:
+            if module_name in modules and modules[module_name] != module_contents:
                 raise ValueError(f"module identity changed across test runs: {module_name}")
-            modules[module_name] = module_hash
+            modules[module_name] = module_contents
             points = set()
             ids = {}
             for item in module.findall("./Files/File"):
@@ -76,7 +75,7 @@ def merge_reports(reports, sources, destination, identities):
                         if identity in points:
                             raise ValueError(f"duplicate branch point in {report}")
                         points.add(identity)
-                        key = (module_hash, class_name, method_name, line, offset, path, point.get("offsetend"))
+                        key = (module_name, class_name, method_name, line, offset, path, point.get("offsetend"))
                         branches[name][key] = branches[name].get(key, False) or hits > 0
             if module_name in topologies and topologies[module_name] != points:
                 raise ValueError(f"module point inventory differs across test runs: {module_name}")

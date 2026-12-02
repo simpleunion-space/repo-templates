@@ -7,51 +7,56 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing annotated release tag
-        required: true
-        type: string
-      commit:
-        description: Expected full commit SHA
+        description: Existing release tag
         required: true
         type: string
       mode:
-        description: Check access or publish the release
+        description: Check access, publish the release, or compare the published archives
         required: true
         type: choice
-        options: [check, publish]
+        options: [check, publish, compare]
         default: check
+
+permissions:
+  contents: read
 
 jobs:
   release:
-    name: Check or publish catalog release
+    name: Check, publish, or compare catalog release
     if: >-
       ${{ (gitverse.event_name == 'push' && startsWith(gitverse.ref, 'refs/tags/')) ||
           (gitverse.event_name == 'workflow_dispatch' && gitverse.ref == 'refs/heads/master') }}
     runs-on: ubuntu-latest
+    container:
+      image: python:3.12.16-bookworm
     defaults:
       run:
         working-directory: release-tools
     env:
       RELEASE_TAG: ${{ gitverse.event_name == 'push' && gitverse.ref_name || inputs.tag }}
-      RELEASE_COMMIT: ${{ gitverse.event_name == 'push' && gitverse.sha || inputs.commit }}
       RELEASE_MODE: ${{ gitverse.event_name == 'push' && 'publish' || inputs.mode }}
       GITVERSE_REPOSITORY: ${{ gitverse.repository }}
     steps:
+      - name: Ensure the container can run checkout actions
+        working-directory: .
+        run: |
+          if ! command -v node >/dev/null; then
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update
+            apt-get install -y --no-install-recommends nodejs=18.20.4+dfsg-1~deb12u3
+          fi
       - name: Check out release tooling
         uses: actions/checkout@v4
         with:
           path: release-tools
           persist-credentials: false
-      - name: Check out tagged commit
+      - name: Check out the release version
         uses: actions/checkout@v4
         with:
           path: release-source
           ref: refs/tags/${{ env.RELEASE_TAG }}
           fetch-depth: 0
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
+          persist-credentials: false
       - name: Check GitVerse release API access
         env:
           GITVERSE_API_TOKEN: ${{ secrets.REPO_RELEASE_TOKEN }}
@@ -62,15 +67,27 @@ jobs:
           export DEBIAN_FRONTEND=noninteractive
           if [ "$(id -u)" -eq 0 ]; then set -- apt-get; else set -- sudo apt-get; fi
           "$@" update
-          "$@" install -y --no-install-recommends build-essential ca-certificates git ruby-full
+          "$@" install -y --no-install-recommends ruby-full=1:3.1
       - name: Check and build catalog
         if: ${{ env.RELEASE_MODE == 'publish' }}
         run: python3 -m tools.scripts.release_workflow checks --source-root ../release-source
       - name: Create deterministic release archive
         if: ${{ env.RELEASE_MODE == 'publish' }}
         run: python3 -m tools.scripts.release_workflow archive --source-root ../release-source
-      - name: Publish verified release assets
+      - name: Publish the release archive
         if: ${{ env.RELEASE_MODE == 'publish' }}
         env:
           GITVERSE_API_TOKEN: ${{ secrets.REPO_RELEASE_TOKEN }}
         run: python3 -m tools.scripts.release_workflow publish --host gitverse --source-root ../release-source
+      - name: Compare archives published on GitHub and GitVerse
+        if: ${{ env.RELEASE_MODE == 'publish' || env.RELEASE_MODE == 'compare' }}
+        env:
+          GITVERSE_API_TOKEN: ${{ secrets.REPO_RELEASE_TOKEN }}
+        run: python3 -m tools.scripts.release_workflow gitverse-compare --source-root ../release-source
+      - name: Upload Markdown reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-checks
+          path: release-source/reports/**/*.md
+          retention-days: 7

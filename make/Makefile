@@ -1,7 +1,11 @@
 RUNTIME_SERVICE := workspace
 LOCAL_DOCKER_DOWN := down
-HELP_EXTRA := @echo Catalog commands: generate, update-plan, update-apply, update-recover
+HELP_EXTRA := @echo Catalog commands: generate, update-plan, update-apply, update-recover, tests FULL=1
 include make/common.mk
+
+ifeq ($(FULL),1)
+tests: tests_command := -m tools.scripts.profile_matrix
+endif
 
 .PHONY: generate update-plan update-apply update-recover
 

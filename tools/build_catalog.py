@@ -4,21 +4,29 @@ from __future__ import annotations
 
 import argparse
 import gzip
-import hashlib
 import io
 import json
 import os
+import stat
 import sys
 import tarfile
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+
+if __package__:
+    from .scripts.template_paths import local_path, portable_path
+    from .scripts.template_receipt import version as semver
+else:
+    from scripts.template_paths import local_path, portable_path
+    from scripts.template_receipt import version as semver
 
 ARTIFACT_TYPE = "local-repository-template-catalog-build"
-MANIFEST_SCHEMA_VERSION = 1
+MANIFEST_SCHEMA_VERSION = 3
 ARCHIVE_NAME = "repo-templates-catalog.tar.gz"
 MANIFEST_NAME = "repo-templates-catalog-manifest.json"
-CHECKSUMS_NAME = "SHA256SUMS"
 ARCHIVE_ROOT = "repo-templates-catalog"
+INVENTORY_NAME = "tools/catalog-files.txt"
+INVENTORY_HEADER = "# repo-template snapshot inventory v1"
 PROFILES = (
     "base",
     "net",
@@ -41,23 +49,9 @@ PROFILES = (
     "ansible",
     "salt",
 )
-EXCLUDED_DIRECTORIES = frozenset(
-    {
-        ".cache",
-        ".git",
-        ".pytest_cache",
-        ".ruff_cache",
-        ".tmp",
-        ".venv",
-        "__pycache__",
-        "build",
-        "builds",
-        "reports",
-        "release-assets",
-        "release-source",
-    },
+SNAPSHOT_OUTPUT_DIRECTORIES = frozenset(
+    {"build", "builds", "reports", "release-assets", "release-source"}
 )
-EXCLUDED_FILES = frozenset({".DS_Store", "Desktop.ini", "Thumbs.db"})
 
 
 @dataclass(frozen=True)
@@ -66,7 +60,6 @@ class CatalogBuildAssets:
 
     archive: Path
     manifest: Path
-    checksums: Path
 
 
 def build_catalog_assets(
@@ -76,95 +69,98 @@ def build_catalog_assets(
     profiles: tuple[str, ...] = PROFILES,
 ) -> CatalogBuildAssets:
     """Build a deterministic snapshot without reading Git metadata."""
-    files = catalog_files(catalog_root)
-    validate_catalog(catalog_root, profiles)
+    entries, inventory = catalog_inventory(catalog_root)
+    validate_catalog(entries, profiles)
+    version_file = read_input(catalog_root, "VERSION")
+    version = semver(version_file.decode("utf-8").strip())
 
     output_directory.mkdir(parents=True, exist_ok=True)
     archive = output_directory / ARCHIVE_NAME
     manifest = output_directory / MANIFEST_NAME
-    checksums = output_directory / CHECKSUMS_NAME
 
-    write_archive(catalog_root, files, archive)
-    write_json(manifest, build_manifest(catalog_root, files, profiles))
-    write_checksums(checksums, (archive, manifest))
-    return CatalogBuildAssets(archive=archive, manifest=manifest, checksums=checksums)
+    write_archive(
+        catalog_root, entries, {INVENTORY_NAME: inventory, "VERSION": version_file}, archive
+    )
+    write_json(manifest, build_manifest(version, profiles))
+    return CatalogBuildAssets(archive=archive, manifest=manifest)
 
 
-def validate_catalog(catalog_root: Path, profiles: tuple[str, ...]) -> None:
-    """Reject missing profile sources before producing an incomplete snapshot."""
+def validate_catalog(entries: list[str], profiles: tuple[str, ...]) -> None:
+    """Reject an inventory missing the catalog version or a profile source."""
+    if "VERSION" not in entries:
+        raise ValueError("The snapshot inventory must include VERSION")
     for profile in profiles:
-        template = catalog_root / "src" / f"{profile}-tmpl"
-        if not template.is_dir():
-            raise ValueError(f"missing profile source: {template}")
+        if not any(path.startswith(f"src/{profile}-tmpl/") for path in entries):
+            raise ValueError(f"missing profile source in the snapshot inventory: {profile}")
 
 
-def catalog_files(catalog_root: Path) -> list[Path]:
-    """Return portable snapshot files in stable archive order."""
-    files: list[Path] = []
-    for directory, directories, filenames in os.walk(catalog_root):
-        directories[:] = sorted(name for name in directories if name not in EXCLUDED_DIRECTORIES)
-        directory_path = Path(directory)
-        for filename in sorted(filenames):
-            path = directory_path / filename
-            if not is_excluded(path.relative_to(catalog_root)):
-                files.append(path)
-    return sorted(files, key=lambda item: item.as_posix())
-
-
-def is_excluded(relative_path: Path) -> bool:
-    """Exclude local state and local build outputs from the source snapshot."""
-    return (
-        relative_path.name in EXCLUDED_FILES
-        or relative_path.name.endswith(".pyc")
-        or any(part in EXCLUDED_DIRECTORIES for part in relative_path.parts)
+def local_snapshot_path(path: PurePosixPath) -> bool:
+    """Keep local state and credential formats outside even an explicit inventory."""
+    return local_path(path) or any(
+        part.casefold() in SNAPSHOT_OUTPUT_DIRECTORIES or part.casefold().endswith(".egg-info")
+        for part in path.parts
     )
 
 
-def build_manifest(
-    catalog_root: Path,
-    files: list[Path],
-    profiles: tuple[str, ...],
-) -> dict[str, object]:
-    """Describe the current catalog only through stable content hashes."""
+def read_input(root: Path, name: str) -> bytes:
+    """Read a regular source file without traversing links or junctions."""
+    parts = PurePosixPath(name).parts
+    path = root
+    for index, part in enumerate(parts):
+        path /= part
+        metadata = path.lstat()
+        reparsed = getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        expected = stat.S_ISREG if index == len(parts) - 1 else stat.S_ISDIR
+        if reparsed or not expected(metadata.st_mode):
+            raise ValueError(f"Unsafe snapshot input: {name}")
+    with path.open("rb") as stream:
+        opened = os.fstat(stream.fileno())
+        same_file = not (metadata.st_ino and opened.st_ino) or os.path.samestat(metadata, opened)
+        if not stat.S_ISREG(opened.st_mode) or not same_file:
+            raise ValueError(f"Snapshot input changed while opening: {name}")
+        return stream.read()
+
+
+def catalog_inventory(root: Path) -> tuple[list[str], bytes]:
+    """Read the explicit source selection and validate portable path spelling."""
+    data = read_input(root, INVENTORY_NAME)
+    return parse_inventory(data), data
+
+
+def parse_inventory(data: bytes) -> list[str]:
+    """Validate the inventory read from a working tree or tagged archive."""
+    lines = data.decode("utf-8").splitlines()
+    if not lines or lines[0] != INVENTORY_HEADER:
+        raise ValueError("Unsupported snapshot inventory format")
+    paths = lines[1:]
+    seen = set()
+    for name in paths:
+        try:
+            path = portable_path(name, allow_tokens=True)
+        except ValueError as error:
+            raise ValueError(f"Invalid snapshot inventory path: {name!r}") from error
+        if local_snapshot_path(path) or name.casefold() in seen:
+            raise ValueError(f"Invalid or duplicate snapshot inventory path: {name!r}")
+        seen.add(name.casefold())
+    if INVENTORY_NAME not in paths:
+        raise ValueError("The snapshot inventory must include itself")
+    return sorted(paths)
+
+
+def build_manifest(version, profiles) -> dict[str, object]:
+    """Record the catalog and profile versions included in a snapshot."""
     return {
         "artifact_type": ARTIFACT_TYPE,
-        "version": (catalog_root / "VERSION").read_text(encoding="utf-8").strip(),
-        "catalog_content_sha256": hash_files(catalog_root, files),
-        "profiles": [
-            {
-                "content_sha256": hash_files(
-                    catalog_root,
-                    [
-                        path
-                        for path in files
-                        if path.is_relative_to(
-                            catalog_root / "src" / f"{profile}-tmpl",
-                        )
-                    ],
-                ),
-                "name": profile,
-            }
-            for profile in profiles
-        ],
+        "version": version,
+        "profiles": [{"name": profile, "version": version} for profile in profiles],
         "schema_version": MANIFEST_SCHEMA_VERSION,
     }
 
 
-def hash_files(catalog_root: Path, files: list[Path]) -> str:
-    """Hash archive paths and bytes independently of filesystem metadata."""
-    digest = hashlib.sha256()
-    for path in files:
-        digest.update(path.relative_to(catalog_root).as_posix().encode("utf-8"))
-        digest.update(b"\0")
-        with path.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(64 * 1024), b""):
-                digest.update(chunk)
-        digest.update(b"\0")
-    return digest.hexdigest()
-
-
-def write_archive(catalog_root: Path, files: list[Path], archive: Path) -> None:
-    """Write a gzip-compressed tar archive with fixed metadata."""
+def write_archive(
+    catalog_root: Path, entries: list[str], checked: dict[str, bytes], archive: Path
+) -> None:
+    """Write the tar, reusing the validated inventory and version bytes."""
     with (
         archive.open("wb") as archive_stream,
         gzip.GzipFile(
@@ -179,9 +175,12 @@ def write_archive(catalog_root: Path, files: list[Path], archive: Path) -> None:
             format=tarfile.GNU_FORMAT,
         ) as package,
     ):
-        for path in files:
-            contents = path.read_bytes()
-            relative_path = path.relative_to(catalog_root).as_posix()
+        for relative_path in entries:
+            contents = (
+                checked[relative_path]
+                if relative_path in checked
+                else read_input(catalog_root, relative_path)
+            )
             entry = tarfile.TarInfo(f"{ARCHIVE_ROOT}/{relative_path}")
             entry.gid = 0
             entry.gname = ""
@@ -202,21 +201,6 @@ def write_json(path: Path, payload: dict[str, object]) -> None:
     )
 
 
-def sha256_file(path: Path) -> str:
-    """Return a SHA-256 checksum for a generated artifact."""
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(64 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def write_checksums(path: Path, assets: tuple[Path, Path]) -> None:
-    """Write GNU-style checksums for portable local artifacts."""
-    records = [f"{sha256_file(asset)}  {asset.name}" for asset in assets]
-    path.write_text("\n".join(records) + "\n", encoding="utf-8", newline="\n")
-
-
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse explicit local snapshot output paths."""
     parser = argparse.ArgumentParser(
@@ -235,7 +219,7 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as error:
         print(f"Catalog build failed: {error}", file=sys.stderr)
         return 1
-    for asset in (assets.archive, assets.manifest, assets.checksums):
+    for asset in (assets.archive, assets.manifest):
         print(f"Built local catalog artifact: {asset.resolve()}")
     return 0
 

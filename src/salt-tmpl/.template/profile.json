@@ -36,7 +36,7 @@
     {
       "path": "tests/.gitkeep",
       "kind": "file",
-      "status": "required"
+      "status": "optional"
     },
     {
       "path": ".salt-lint",

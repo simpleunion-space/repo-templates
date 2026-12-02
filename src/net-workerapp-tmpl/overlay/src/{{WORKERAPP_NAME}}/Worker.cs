@@ -4,40 +4,42 @@ namespace {{WORKERAPP_NAME}};
 /// Keeps the generated worker process alive until the host requests shutdown.
 /// Replace this neutral loop with the application's background workload.
 /// </summary>
-public sealed class Worker : BackgroundService
+public sealed class Worker : global::Microsoft.Extensions.Hosting.BackgroundService
 {
-    private static readonly Action<ILogger, string, Exception?> WorkerStarted =
-        LoggerMessage.Define<string>(
-            LogLevel.Information,
-            new EventId(1, nameof(WorkerStarted)),
+    private static readonly global::System.Action<global::Microsoft.Extensions.Logging.ILogger, string, global::System.Exception?>
+        WorkerStarted = global::Microsoft.Extensions.Logging.LoggerMessage.Define<string>(
+            global::Microsoft.Extensions.Logging.LogLevel.Information,
+            new global::Microsoft.Extensions.Logging.EventId(1, nameof(WorkerStarted)),
             "{ProjectName} worker started.");
 
-    private static readonly Action<ILogger, string, Exception?> WorkerStopped =
-        LoggerMessage.Define<string>(
-            LogLevel.Information,
-            new EventId(2, nameof(WorkerStopped)),
+    private static readonly global::System.Action<global::Microsoft.Extensions.Logging.ILogger, string, global::System.Exception?>
+        WorkerStopped = global::Microsoft.Extensions.Logging.LoggerMessage.Define<string>(
+            global::Microsoft.Extensions.Logging.LogLevel.Information,
+            new global::Microsoft.Extensions.Logging.EventId(2, nameof(WorkerStopped)),
             "{ProjectName} worker stopped.");
 
-    private readonly ILogger<Worker> _logger;
+    private readonly global::Microsoft.Extensions.Logging.ILogger<Worker> _logger;
 
     /// <summary>
     /// Creates the worker with the host logger.
     /// </summary>
-    public Worker(ILogger<Worker> logger)
+    public Worker(global::Microsoft.Extensions.Logging.ILogger<Worker> logger)
     {
         _logger = logger;
     }
 
     /// <inheritdoc />
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    protected override async global::System.Threading.Tasks.Task ExecuteAsync(
+        global::System.Threading.CancellationToken stoppingToken)
     {
         WorkerStarted(_logger, {{PROJECT_IDENTITY_EXPRESSION}}, null);
 
         try
         {
-            await Task.Delay(Timeout.InfiniteTimeSpan, stoppingToken);
+            await global::System.Threading.Tasks.Task.Delay(
+                global::System.Threading.Timeout.InfiniteTimeSpan, stoppingToken);
         }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        catch (global::System.OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
             WorkerStopped(_logger, {{PROJECT_IDENTITY_EXPRESSION}}, null);
         }

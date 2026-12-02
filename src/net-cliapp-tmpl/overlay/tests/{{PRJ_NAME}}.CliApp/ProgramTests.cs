@@ -13,6 +13,6 @@ public sealed class ProgramTests
     [Fact]
     public void CreateMessageUsesTheCoreProjectName()
     {
-        Assert.Equal("{{PRJ_NAME}}", CliApp.Program.CreateMessage());
+        Assert.Equal("{{PRJ_NAME}}", global::{{PRJ_NAME}}.CliApp.Program.CreateMessage());
     }
 }

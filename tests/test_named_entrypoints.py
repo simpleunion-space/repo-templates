@@ -33,14 +33,14 @@ class EntrypointTests(unittest.TestCase):
                     "--component",
                     "python-apiapp=SecondApi",
                     "--python-version",
-                    "3.11",
+                    "3.13",
                 ],
                 [
                     *MAKE,
                     "NAME=Demo",
                     f"DESTINATION={make_output}",
                     "COMPONENTS=python-apiapp=FirstApi,python-apiapp=SecondApi",
-                    "PYTHON_VERSION=3.11",
+                    "PYTHON_VERSION=3.13",
                 ],
             ]
             for command in commands:
@@ -49,7 +49,7 @@ class EntrypointTests(unittest.TestCase):
             for output in (direct, make_output):
                 self.assertTrue((output / "src/secondapi/src/demo_secondapi_api/urls.py").is_file())
                 receipt = json.loads((output / "templates.json").read_text(encoding="utf-8"))
-                self.assertEqual("3.11", receipt["generation"]["versions"]["PythonVersion"])
+                self.assertEqual("3.13", receipt["generation"]["versions"]["PythonVersion"])
                 contract = {rule["path"] for rule in receipt["contract"]["pathRequirements"]}
                 self.assertIn("src/firstapi/pyproject.toml", contract)
                 self.assertIn("src/secondapi/pyproject.toml", contract)

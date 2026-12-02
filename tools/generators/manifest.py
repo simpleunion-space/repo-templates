@@ -2,13 +2,16 @@
 
 import json
 import re
+import sys
+from pathlib import Path
 
-SEMVER = re.compile(
-    r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
-    r"(?:-((?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
-    r"(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?"
-    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
-)
+if __package__:
+    from ..scripts import template_receipt
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from scripts import template_receipt
+
+version = template_receipt.version
 VERSION_FLAGS = {
     "DotnetSdkVersion": "dotnet-sdk-version",
     "TargetFramework": "target-framework",
@@ -39,15 +42,13 @@ def validate_versions(versions, profiles):
         if not re.fullmatch(r"10\.0\.[1-9][0-9]{2}", sdk):
             raise ValueError(f"Incompatible DOTNET_SDK_VERSION: {sdk!r}; select a .NET 10.0 SDK")
     if profiles & {"python", "mkdocs-site"} and not re.fullmatch(
-        r"3\.[0-9]+(?:\.[0-9]+)?", versions["PythonVersion"]
+        r"3\.(?:12|13)(?:\.(?:0|[1-9][0-9]*))?", versions["PythonVersion"]
     ):
-        raise ValueError("Invalid PYTHON_VERSION; use 3.minor or 3.minor.patch")
-
-
-def version(value):
-    if not isinstance(value, str) or not SEMVER.fullmatch(value):
-        raise ValueError(f"Invalid catalog SemVer: {value!r}")
-    return value
+        raise ValueError("Unsupported PYTHON_VERSION; use Python 3.12 or 3.13")
+    if "net-unity" in profiles and not re.fullmatch(
+        r"[0-9]{4}\.[0-9]+\.[0-9]+[abfp][0-9]+", versions["UnityVersion"]
+    ):
+        raise ValueError("Invalid UNITY_VERSION; use a Unity Editor version such as 6000.3.28f1")
 
 
 def catalog_version(catalog):
@@ -70,11 +71,12 @@ def profile_ids(catalog, selected):
 
 
 def metadata(release, generation, profiles, *, requirements, source="working-tree"):
+    profiles = set(profiles)
     return {
         "schemaVersion": 1,
         "source": source,
         "templates": [{"profile": profile, "version": release} for profile in sorted(profiles)],
-        "generation": generation,
+        "generation": template_receipt.compact_generation(generation, profiles),
         "contract": {"pathRequirements": requirements},
     }
 
@@ -87,33 +89,17 @@ def write_manifest(root, value):
     )
 
 
-def replay_arguments(generation):
+def replay_arguments(receipt):
     """Reproduce the selected inputs through the generator from a release."""
-    name = generation["name"]
-    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9._-]*", name):
-        raise ValueError("Invalid project name in templates.json")
-    versions = generation["versions"]
-    if set(versions) != VERSION_FLAGS.keys() or any(
-        not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_.+-]+", value)
-        for value in versions.values()
-    ):
-        raise ValueError("Invalid generation versions")
-    arguments = ["--name", name]
-    for key, option in VERSION_FLAGS.items():
-        arguments.extend((f"--{option}", versions[key]))
+    generation = template_receipt.normalized_receipt(receipt)["generation"]
+    arguments = ["--name", generation["name"]]
+    for key, value in generation.get("versions", {}).items():
+        arguments.extend((f"--{VERSION_FLAGS[key]}", value))
     if generation["mode"] == "components":
-        components = generation["components"]
-        values = [f"{component['profile']}={component['name']}" for component in components]
-        if not values or any(
-            not re.fullmatch(r"[a-z][a-z0-9-]*=[A-Za-z][A-Za-z0-9_]*", x) for x in values
-        ):
-            raise ValueError("Invalid named component selection")
-        for item in values:
-            arguments.extend(("--component", item))
-    elif generation["mode"] == "profiles":
+        for component in generation["components"]:
+            arguments.extend(("--component", f"{component['profile']}={component['name']}"))
+    else:
         profiles = generation["profiles"]
-        if not profiles or any(not re.fullmatch(r"[a-z][a-z0-9-]*", item) for item in profiles):
-            raise ValueError("Invalid profile selection")
         arguments.extend(("--profile", profiles[0]))
         for item in profiles[1:]:
             arguments.extend(("--with-profile", item))
@@ -121,10 +107,6 @@ def replay_arguments(generation):
             ("apiappName", "--apiapp-name"),
             ("workerappName", "--workerapp-name"),
         ):
-            value = generation[key]
-            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9._-]*", value):
-                raise ValueError(f"Invalid component name: {key}")
-            arguments.extend((flag, value))
-    else:
-        raise ValueError("Unsupported generation mode")
+            if key in generation:
+                arguments.extend((flag, generation[key]))
     return arguments

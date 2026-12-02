@@ -15,7 +15,7 @@ public sealed class MarkupTests
     /// Loads the application theme and checks the content of the initial window.
     /// </summary>
     [Fact]
-    public async Task LoadsThemeAndMainWindowContent()
+    public async global::System.Threading.Tasks.Task LoadsThemeAndMainWindowContent()
     {
         using var session = HeadlessUnitTestSession.StartNew(typeof(App));
         await session.Dispatch(() =>

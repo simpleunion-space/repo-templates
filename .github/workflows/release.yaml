@@ -6,42 +6,87 @@ on:
       - "v*"
 
 permissions:
-  artifact-metadata: write
-  contents: write
-  attestations: write
-  id-token: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CONFIG: Release
+  RELEASE_TAG: ${{ github.ref_name }}
 
 jobs:
-  release:
-    name: Build and publish catalog release
+  checks:
     runs-on: ubuntu-24.04
-    concurrency:
-      group: release-${{ github.ref }}
-      cancel-in-progress: false
-    env:
-      CONFIG: Release
-      RELEASE_TAG: ${{ github.ref_name }}
-      RELEASE_COMMIT: ${{ github.sha }}
     steps:
-      - name: Check out release tooling
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v6
         with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
           fetch-depth: 0
-      - name: Validate tag and resolve immutable source
+          persist-credentials: false
+      - name: Validate the release version
         run: python3 -m tools.scripts.release_workflow source
-      - name: Verify catalog
-        run: make -f make/Makefile verify
-      - name: Run catalog tests
-        run: make -f make/Makefile tests
-      - name: Build local catalog artifacts
-        run: make -f make/Makefile build CONFIG=Release
+      - name: Verify, test and build without release credentials
+        run: python3 -m tools.scripts.ci_checks docker
+      - name: Upload Markdown reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: release-checks
+          path: reports/**/*.md
+          retention-days: 7
+
+  archive:
+    needs: checks
+    runs-on: ubuntu-24.04
+    container:
+      image: python:3.12.16-bookworm
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          fetch-depth: 0
+          persist-credentials: false
       - name: Create deterministic release archive
         run: python3 -m tools.scripts.release_workflow archive
-      - name: Attest release archive
-        uses: actions/attest@v4
+      - uses: actions/upload-artifact@v6
         with:
-          subject-path: "release-assets/*"
-      - name: Upload and publish verified assets
+          name: release-assets
+          path: release-assets/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload Markdown reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: archive-checks
+          path: reports/**/*.md
+          retention-days: 7
+
+  publish:
+    needs: archive
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: release-assets
+          path: release-assets
+      - name: Upload and publish the release archive
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -m tools.scripts.release_workflow publish --host github
+      - name: Upload Markdown reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: publication-checks
+          path: reports/**/*.md
+          retention-days: 7

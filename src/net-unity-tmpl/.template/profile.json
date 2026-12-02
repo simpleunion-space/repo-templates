@@ -8,9 +8,7 @@
   "compositionOrder": 70,
   "composeTaskServiceName": "unity",
   "composeTaskServiceFragments": {
-    "verify": "fragments/compose-verify-service.yaml",
-    "tests": "fragments/compose-tests-service.yaml",
-    "build": "fragments/compose-build-service.yaml"
+    "verify": "fragments/compose-verify-service.yaml"
   },
   "requiredTokens": [
     "PRJ_NAME",
@@ -21,6 +19,10 @@
     {
       "source": "fragments/.gitignore",
       "target": ".gitignore"
+    },
+    {
+      "source": "fragments/.dockerignore",
+      "target": ".dockerignore"
     },
     {
       "source": "fragments/.gitattributes",
@@ -61,6 +63,16 @@
       "status": "required"
     },
     {
+      "path": "src/{{PRJ_NAME}}/ProjectSettings/ProjectVersion.txt",
+      "kind": "file",
+      "status": "required"
+    },
+    {
+      "path": "src/{{PRJ_NAME}}/Packages/manifest.json",
+      "kind": "file",
+      "status": "required"
+    },
+    {
       "path": "tests/{{PRJ_NAME}}",
       "kind": "directory",
       "status": "required"
@@ -76,27 +88,17 @@
       "status": "required"
     },
     {
-      "path": "tools/scripts/build-unity.py",
+      "path": "tools/scripts/native_tasks.py",
       "kind": "file",
       "status": "required"
     },
     {
-      "path": "tools/scripts/tests-unity.py",
+      "path": "tools/scripts/unity_credentials.py",
       "kind": "file",
       "status": "required"
     },
     {
       "path": "tools/scripts/verify-unity-results.py",
-      "kind": "file",
-      "status": "required"
-    },
-    {
-      "path": "tools/scripts/compose_environment.py",
-      "kind": "file",
-      "status": "required"
-    },
-    {
-      "path": "tools/scripts/run-unity.py",
       "kind": "file",
       "status": "required"
     },

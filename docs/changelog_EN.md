@@ -5,10 +5,21 @@ lang: en
 
 # Changelog
 
+## 1.1.0
+
+- Compact template records keep settings for the selected profiles. The updater migrates existing records and preserves their managed file scope.
+- Fixed Unity and .NET composition, named Python components and package dependencies, and build and verification behavior across the catalog.
+- Improved catalog archive safety, release checks, and documentation.
+- Removed the separate release and hosting setup guides.
+- Dependencies and releases use version references. The local manifest records profile versions, releases publish the archive, and the updater checks file contents before applying changes.
+- Unity CLI builds and tests Unity on the host with an activated Editor license and a service account for Unity Cloud access.
+- Added recovery for interrupted builds, CI startup checks for containerized profiles, and byte-for-byte comparison of public archives after publication.
+- Pinned system dependencies and adopted major tags for Actions. Fixed update rollback, offline Compose verification, and validation of .NET and Unity outputs and release archives.
+
 ## 1.0.6
 
 - Added light, dark, and system themes to the documentation site. The browser remembers your choice.
-- Moved the release, hosting, and GitHub instructions to `maintainers/`.
+- Moved the release, hosting, and GitHub guides out of the documentation site.
 
 ## 1.0.5
 

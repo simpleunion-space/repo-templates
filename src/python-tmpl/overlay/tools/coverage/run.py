@@ -49,7 +49,7 @@ def main():
     env["COVERAGE_RCFILE"] = str(root / "tools/coverage/.coveragerc")
     python = sys.executable
     run([python, "-m", "coverage", "run", "-m", "pytest", "-p", "no:cacheprovider",
-         "-p", "tools.coverage.pytest_plugin", "tests"], env)
+         "-p", "tools.coverage.pytest_plugin", "--basetemp", str(run_dir / "pytest"), "tests"], env)
     run([python, "-m", "coverage", "combine", str(run_dir)], env)
     xml = run_dir / "coverage.xml"
     evidence = run_dir / "coverage.json"

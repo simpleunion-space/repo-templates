@@ -1,5 +1,5 @@
-FROM python:3.12-slim
+FROM python:3.12-slim-bookworm
 
-RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends git=1:2.39.5-0+deb12u3 && rm -rf /var/lib/apt/lists/*
 
 RUN python -m pip install --no-cache-dir "salt-lint==0.9.2"

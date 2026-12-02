@@ -18,16 +18,22 @@ import sys
 from pathlib import Path
 
 args = sys.argv[1:]
+offline = next((Path(arg) for arg in args if Path(arg).name == "offline.yaml"), None)
 with Path(os.environ["FAKE_DOCKER_LOG"]).open("a", encoding="utf-8") as stream:
     print(json.dumps({
         "args": args,
         "configuration": os.getenv("TEMPLATE_BUILD_CONFIGURATION"),
         "output": os.getenv("TEMPLATE_BUILD_OUTPUT"),
+        "offline": offline.read_text(encoding="utf-8") if offline else None,
     }), file=stream)
 if args[-3:] == ["config", "--format", "json"]:
     print(os.environ.get("FAKE_DOCKER_CONFIG", '{"services":{"check":{}}}'))
+if args[-2:] == ["config", "--environment"]:
+    print(os.environ.get("FAKE_DOCKER_COMPOSE_ENV", ""))
+if args[-4:] == ["ps", "--all", "--format", "json"]:
+    print(os.environ.get("FAKE_DOCKER_PS", "[]"))
 if args[-3:-1] == ["run", "--rm"] and args[-1] == os.environ.get("FAKE_DOCKER_FAILURE"):
-    sys.exit(17)
+    sys.exit(int(os.environ.get("FAKE_DOCKER_EXIT", "17")))
 """
 
 
@@ -97,6 +103,19 @@ class PortableMakeTests(unittest.TestCase):
             for retired in ("HAS_BUILD", "RELEASE_EXTRA", "run_environment.py", "LOCAL_HANDLER"):
                 self.assertNotIn(retired, text)
 
+    def test_catalog_and_base_share_identical_make_and_python_files(self):
+        for name in (
+            "make/common.mk",
+            "tools/scripts/build_output.py",
+            "tools/scripts/run_compose.py",
+            "tools/scripts/template_receipt.py",
+            "tools/scripts/verify_template.py",
+        ):
+            with self.subTest(path=name):
+                self.assertEqual(
+                    (ROOT / name).read_bytes(), (ROOT / "src/base-tmpl" / name).read_bytes()
+                )
+
     def test_verify_runs_baseline_first_and_only_independent_services(self):
         project = self.project("base")
         env = self.docker()
@@ -104,14 +123,23 @@ class PortableMakeTests(unittest.TestCase):
         env["FAKE_DOCKER_CONFIG"] = '{"services":{"db":{},"check":{"depends_on":{"db":{}}}}}'
         result = self.make(project, "verify", "VERIFY_EXTRA_COMPOSE_FILE=extra.yaml", env=env)
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(
-            [
-                ["compose", "-f", path, *suffix]
-                for path in ("tools/docker/verify.yaml", "extra.yaml")
-                for suffix in (["config", "--format", "json"], ["run", "--rm", "check"])
-            ],
-            [call["args"] for call in self.calls()],
-        )
+        calls = [call["args"] for call in self.calls()]
+        self.assertEqual(10, len(calls))
+        projects = []
+        for path, group in zip(
+            ("tools/docker/verify.yaml", "extra.yaml"), (calls[:5], calls[5:]), strict=True
+        ):
+            command = ["compose", "-f", path]
+            config, build, run, ps, cleanup = group
+            self.assertEqual([*command, "config", "--format", "json"], config)
+            self.assertEqual([*command, "-p"], run[:4])
+            projects.append(run[4])
+            isolated = [*command, "-p", run[4]]
+            self.assertEqual([*isolated, "build"], build)
+            self.assertEqual([*isolated, "run", "--rm", "check"], run)
+            self.assertEqual([*isolated, "ps", "--all", "--format", "json"], ps)
+            self.assertEqual([*isolated, "down", "--rmi", "local"], cleanup)
+        self.assertNotEqual(*projects)
         reports = list((project / "reports/verify").glob("*/report.md"))
         self.assertTrue(reports)
         self.assertTrue(all("PASS" in report.read_text(encoding="utf-8") for report in reports))
@@ -125,6 +153,193 @@ class PortableMakeTests(unittest.TestCase):
                 for p in (project / "reports/verify").glob("*/report.md")
             )
         )
+
+    def test_explicit_compose_tasks_fail_on_a_one_off_helper_and_cleanup(self):
+        project = self.project("base")
+        env = self.docker()
+        env["FAKE_DOCKER_CONFIG"] = json.dumps(
+            {
+                "name": "example",
+                "services": {
+                    "unused": {"labels": {"io.repo-template.role": "helper"}},
+                    "init": {},
+                    "check": {
+                        "labels": {"io.repo-template.role": "task"},
+                        "depends_on": {"init": {"condition": "service_completed_successfully"}},
+                    },
+                    "other": {"labels": {"io.repo-template.role": "task"}},
+                },
+            }
+        )
+        env["FAKE_DOCKER_PS"] = '{"Service":"init","State":"exited","ExitCode":19}'
+        result = self.make(project, "verify", env=env)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("Compose helper init exited with code 19", result.stderr)
+        calls = [call["args"] for call in self.calls()]
+        self.assertEqual(["build", "--with-dependencies", "check", "other"], calls[1][-4:])
+        self.assertEqual(["run", "--rm", "check"], calls[2][-3:])
+        self.assertIn("example-check-", calls[2][4])
+        self.assertEqual(["down", "--rmi", "local"], calls[-1][-3:])
+        self.assertFalse(any(call[-3:] == ["run", "--rm", "other"] for call in calls))
+        self.assertTrue(
+            any(
+                "FAIL" in p.read_text(encoding="utf-8") for p in (project / "reports").rglob("*.md")
+            )
+        )
+
+    def test_verify_uses_prepared_images_when_build_is_disabled(self):
+        project = self.project("base")
+        result = self.make(project, "verify", "VERIFY_BUILD=0", env=self.docker())
+        self.assertEqual(0, result.returncode, result.stderr)
+        compose = ["compose", "-f", "tools/docker/verify.yaml"]
+        config, run = self.calls()
+        self.assertEqual([*compose, "config", "--format", "json"], config["args"])
+        self.assertEqual([*compose, "-f"], run["args"][:4])
+        self.assertEqual(["run", "--pull", "never", "--rm", "check"], run["args"][5:])
+        self.assertIn("pull_policy: never", run["offline"])
+
+    def test_verify_offline_preserves_images_and_cleans_only_containers_and_networks(self):
+        project = self.project("base")
+        env = self.docker()
+        env["FAKE_DOCKER_COMPOSE_ENV"] = "COMPOSE_COMPATIBILITY=true"
+        env["FAKE_DOCKER_CONFIG"] = json.dumps(
+            {
+                "name": "prepared",
+                "services": {
+                    "helper": {"build": {"context": "."}, "pull_policy": "always"},
+                    "check": {
+                        "image": "local-check:latest",
+                        "depends_on": {"helper": {}},
+                        "pull_policy": "always",
+                    },
+                },
+            }
+        )
+        result = self.make(project, "verify", "VERIFY_BUILD=0", env=env)
+        self.assertEqual(0, result.returncode, result.stderr)
+        config, variables, run, ps, cleanup = self.calls()
+        self.assertEqual(["config", "--format", "json"], config["args"][-3:])
+        self.assertEqual(["config", "--environment"], variables["args"][-2:])
+        self.assertEqual(["run", "--pull", "never", "--rm", "check"], run["args"][-5:])
+        self.assertEqual(["ps", "--all", "--format", "json"], ps["args"][-4:])
+        self.assertEqual([*run["args"][:-5], "down"], cleanup["args"])
+        self.assertIn("prepared-check-", run["args"][-6])
+        self.assertIn('image: "prepared_helper"', run["offline"])
+        self.assertIn('image: "local-check:latest"', run["offline"])
+        self.assertIn("build: !reset null", run["offline"])
+        self.assertEqual(2, run["offline"].count("pull_policy: never"))
+
+    def test_verify_stops_before_compose_if_report_directory_is_invalid(self):
+        project = self.project("base")
+        (project / "reports").touch()
+        result = self.make(project, "verify", env=self.docker())
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("Cannot create a Markdown report under reports/verify", result.stderr)
+        self.assertFalse(self.log.exists())
+
+    def test_empty_base_tests_report_skip(self):
+        project = self.project("base")
+        env = {
+            **self.docker(),
+            "FAKE_DOCKER_CONFIG": '{"services":{"tests":{}}}',
+            "FAKE_DOCKER_FAILURE": "tests",
+            "FAKE_DOCKER_EXIT": "77",
+        }
+        result = self.make(project, "tests", env=env)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("SKIP", result.stdout)
+        report = next((project / "reports/tests").glob("*/report.md")).read_text(encoding="utf-8")
+        self.assertIn("Status: **SKIP**", report)
+        self.assertIn("TESTS_COMPOSE_FILE", report)
+
+    def test_nested_unittest_discovery_and_zero_tests(self):
+        for profile in ("base", "ansible", "salt"):
+            project = self.project(profile, name=profile)
+            if profile != "base" and os.name != "nt":
+                linter = self.root / ("ansible-lint" if profile == "ansible" else "salt-lint")
+                linter.write_text("#!/usr/bin/env python3\nimport sys\nprint(sys.argv[1:])\n")
+                linter.chmod(0o755)
+            if profile != "base" and os.name == "nt":
+                continue
+            env = {
+                **os.environ,
+                "PATH": str(self.root) + os.pathsep + os.environ["PATH"],
+                "PYTHONPATH": "",
+            }
+            command = [sys.executable, "tools/scripts/tests.py"]
+            if profile == "base":
+                result = subprocess.run(
+                    command, cwd=project, env=env, capture_output=True, text=True, check=False
+                )
+                self.assertEqual(77, result.returncode, result.stdout + result.stderr)
+                self.assertIn("SKIP", result.stdout)
+            nested = project / "tests" / "nested"
+            nested.mkdir()
+            test = nested / "test_nested.py"
+            test.write_text("# present, but contains no tests\n", encoding="utf-8")
+            empty = subprocess.run(
+                command, cwd=project, env=env, capture_output=True, text=True, check=False
+            )
+            self.assertNotEqual(0, empty.returncode)
+            self.assertIn("unittest collected no tests", empty.stderr)
+            (project / "src/example_logic.py").write_text("value = 3\n", encoding="utf-8")
+            test.write_text(
+                "import unittest\n"
+                "from src.example_logic import value\n"
+                "class Check(unittest.TestCase):\n"
+                "    def test_value(self): self.assertEqual(3, value)\n",
+                encoding="utf-8",
+            )
+            package = nested / "package"
+            package.mkdir()
+            (package / "__init__.py").write_text("", encoding="utf-8")
+            (package / "helper.py").write_text("expected = 3\n", encoding="utf-8")
+            (package / "test_imports.py").write_text(
+                "import unittest\n"
+                "from src.example_logic import value\n"
+                "from .helper import expected\n"
+                "class Check(unittest.TestCase):\n"
+                "    def test_value(self): self.assertEqual(expected, value)\n",
+                encoding="utf-8",
+            )
+            if profile == "salt":
+                for folder in ("src/states", "src/pillar"):
+                    destination = project / folder / "nested" / "example.sls"
+                    destination.parent.mkdir()
+                    destination.write_text("example: true\n", encoding="utf-8")
+            result = subprocess.run(
+                command, cwd=project, env=env, capture_output=True, text=True, check=False
+            )
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            self.assertEqual(2, result.stderr.count("Ran 1 test"))
+            if profile == "salt":
+                self.assertIn(
+                    "['src/pillar/nested/example.sls', 'src/states/nested/example.sls']",
+                    result.stdout,
+                )
+
+    def test_iac_placeholders_can_be_replaced_and_ansible_requires_docs(self):
+        for profile, folders in (
+            ("ansible", ("src/playbooks", "src/roles", "src/inventories", "tests")),
+            ("salt", ("src/states", "src/pillar", "tests")),
+        ):
+            project = self.project(profile, name=profile)
+            for name in folders:
+                directory = project / name
+                (directory / "fixture.md").write_text("Fixture\n", encoding="utf-8")
+                (directory / ".gitkeep").unlink()
+            command = [sys.executable, "tools/scripts/verify.py"]
+            result = subprocess.run(
+                command, cwd=project, capture_output=True, text=True, check=False
+            )
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            if profile == "ansible":
+                (project / "docs").rename(project / "previous-docs")
+                result = subprocess.run(
+                    command, cwd=project, capture_output=True, text=True, check=False
+                )
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn("Required directory is missing: docs", result.stderr)
 
     def test_profile_build_modes_and_config_overrides(self):
         env = self.docker()
@@ -172,6 +387,19 @@ class PortableMakeTests(unittest.TestCase):
                 result = self.make(project, "tests", env={**env, "FAKE_DOCKER_CONFIG": content})
                 self.assertNotEqual(0, result.returncode)
                 self.assertFalse(any("run" in call["args"] for call in self.calls()))
+
+    def test_build_rejects_linked_output_before_compose(self):
+        project = self.project("net")
+        outside = self.root / "existing-output"
+        outside.mkdir()
+        try:
+            (project / "builds").symlink_to(outside, target_is_directory=True)
+        except OSError:
+            self.skipTest("This filesystem cannot create a test symlink.")
+        result = self.make(project, "build")
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("Build output must be a real directory: builds", result.stderr)
+        self.assertEqual([], list(outside.iterdir()))
 
     def test_environments_choose_independent_files_and_services(self):
         project = self.project("base")
@@ -226,6 +454,9 @@ class PortableMakeTests(unittest.TestCase):
         self.assertNotEqual(0, result.returncode)
         self.assertIn("Not applicable", result.stderr)
         self.assertFalse(self.log.exists())
+        [report] = (project / "reports/build").glob("*/report.md")
+        self.assertIn("Status: **SKIP**", report.read_text(encoding="utf-8"))
+        self.assertIn("Exit code: 2", report.read_text(encoding="utf-8"))
 
         selection = "BUILD_COMPOSE_FILE=custom build.yaml"
         result = self.make(project, "build", selection, env=env)

@@ -1,36 +1,32 @@
 # Профиль `net-unity`
 
-Профиль `net-unity` добавляет Unity-клиент на C# с Runtime и EditMode assembly definitions в `src/{{PRJ_NAME}}`. Он наследует .NET-основу `net`, поэтому Unity можно объединять с любыми .NET-компонентами. Библиотека `net-library` автоматически к Unity не подключается. Каталог `tests/{{PRJ_NAME}}` содержит настройки тестового запуска в `unity-runner.json`; `builds/{{PRJ_NAME}}/<config>` создаётся при появлении артефактов приложения.
+Профиль добавляет Unity-проект на C# в `src/{{PRJ_NAME}}` со стартовой сценой, runtime-кодом и EditMode-тестом. Версия Editor задана в `ProjectSettings/ProjectVersion.txt`. В `tests/{{PRJ_NAME}}/unity-runner.json` задаются тестовый режим и путь сцены сборки внутри `Assets/`. Профиль можно объединять с другими .NET-компонентами. Библиотека `net-library` подключается к Unity явно при необходимости.
 
-Есть два пути выполнения.
+## Настройка
 
-- **Контейнерный.** Для Unity `6000.3.28f1` Compose выбирает `unityci/editor:ubuntu-6000.3.28f1-linux-il2cpp-3` и цель `linux64` автоматически. Задайте `UNITY_EDITOR_IMAGE` для другой версии Unity или другого совместимого образа. Цель меняется через `UNITY_BUILD_TARGET`. Из корня репозитория запускайте `make -f make/Makefile build CONFIG=Debug` и `make -f make/Makefile tests`.
-- **Нативный:** откройте `src/{{PRJ_NAME}}` в установленном Unity Editor или используйте его batchmode для тестов и сборок платформ, модули которых установлены. iOS требует macOS, Xcode и доступного iOS Build Support. Android и другие платформы также требуют соответствующих модулей Unity и SDK.
+1. Установите Unity CLI версии `1.0.1` или новее и Editor версии из проекта. Для установки конкретной версии CLI через его обновление используйте `unity self-update --target 1.0.1`. Если CLI установлен через пакетный менеджер, выберите версию в нём. Для сборки установите модуль поддержки нужной платформы. [Установка версии Unity CLI](https://docs.unity.com/en-us/unity-cli/use-unity-cli#install-a-specific-unity-cli-version)
+2. Активируйте Unity Personal на машине через Unity Hub. Сервисная учётная запись аутентифицирует CLI в Unity Cloud. Локальная лицензия разрешает запуск Editor. [Лицензии и учётные записи Unity CLI](https://docs.unity.com/en-us/unity-cli/reference/accounts-licenses-cloud-commands)
+3. Задайте ключи [сервисной учётной записи Unity](https://docs.unity.com/en-us/unity-cli/use-unity-cli#sign-in-as-a-service-account) в окружении процесса или в локальном `.env`, который игнорируется Git.
 
-[Активация Unity Personal в GameCI](https://game.ci/docs/github/activation/)
-
-Активируйте Unity Personal в Unity Hub. Перед запуском задайте `UNITY_EMAIL` и `UNITY_PASSWORD` в локальном сеансе. На Windows можно ввести данные через `Get-Credential` и заполнить переменные окружения. По завершении очистите их.
-
-```powershell
-$unityCredential = Get-Credential -Message 'Unity ID'
-$env:UNITY_EMAIL = $unityCredential.UserName
-$env:UNITY_PASSWORD = $unityCredential.GetNetworkCredential().Password
+```dotenv
+UNITY_SERVICE_ACCOUNT_ID=идентификатор_ключа
+UNITY_SERVICE_ACCOUNT_SECRET=секрет_ключа
 ```
 
-Make ищет ULF на хосте. Приоритет такой.
+Значения из окружения процесса имеют приоритет. Разрешены значения без кавычек, в одинарных или двойных кавычках. Переменные для контейнерных проверок задаются отдельно в окружении процесса.
 
-1. `UNITY_LICENSE_FILE` — явный абсолютный путь или путь относительно корня репозитория. Пример PowerShell — `$env:UNITY_LICENSE_FILE = 'C:\Licenses\Unity_lic.ulf'`. Ошибка чтения этого файла завершает команду.
-2. `UNITY_LICENSE` — содержимое ULF из окружения.
-3. Стандартный файл Unity для текущей ОС.
+Чтобы использовать один файл в нескольких репозиториях, запустите `make -f make/Makefile tests UNITY_ENV_FILE="путь к .env"`. Принимаются абсолютные пути и пути относительно корня проекта. Та же настройка применяется при сборке Unity.
 
-| OS | Unity Personal ULF |
-| --- | --- |
-| Windows | `%PROGRAMDATA%\Unity\Unity_lic.ulf`, `%LOCALAPPDATA%\VirtualStore\ProgramData\Unity\Unity_lic.ulf` |
-| Linux | `~/.local/share/unity3d/Unity/Unity_lic.ulf` |
-| macOS | `/Library/Application Support/Unity/Unity_lic.ulf` |
+## Команды
 
-Сборка и тесты используют временные копии Unity-проекта. Linux Player в `builds/{{PRJ_NAME}}/debug/linux64/` имеет расширение `.x86_64`. Раннер активирует и возвращает лицензию в контейнере с `python3` и `unity-editor`. Очищенные журналы и свежий XML остаются в `.tmp/unity-build/{{PRJ_NAME}}/` и `.tmp/unity/{{PRJ_NAME}}/`. XML должен содержать хотя бы один тест, и все тесты должны пройти.
+```text
+make -f make/Makefile verify
+make -f make/Makefile build CONFIG=Debug
+make -f make/Makefile tests
+```
 
-Версия редактора фиксируется в `src/{{PRJ_NAME}}/ProjectSettings/ProjectVersion.txt`.
+`verify` проверяет структуру, манифест пакетов, версию Editor и выбранную сцену через Compose. Make проверяет версию CLI и запускает `unity build` или `unity test` на временной копии проекта на хосте. Копирование исключает корневые кэши Unity и отклоняет символические ссылки и junction. Пути `file:` задаются относительно `Packages/` и должны вести к файлам или каталогам внутри копии. Если решение содержит обычные .NET-проекты, их задачи выполняет Compose. Make сохраняет общий Markdown-отчёт.
 
-Workspace рекомендует `ms-dotnettools.csdevkit` и `Unity.unity-debug`; он не передаёт лицензию Unity и не запускает editor автоматически.
+Цель сборки по умолчанию — `linux64`. Для другой платформы задайте `UNITY_BUILD_TARGET` в окружении процесса. Для переопределения путей к CLI и Editor используйте `UNITY_CLI` и `UNITY_EDITOR_PATH`. `CONFIG=Debug` включает Development Build.
+
+Артефакты Linux Player лежат в `builds/{{PRJ_NAME}}/debug/linux64/`. Для публикации сборки нужны непустой файл `.x86_64` и каталог данных `{{PRJ_NAME}}_Data/`. Очищенные журналы сборки сохраняются в `.tmp/unity-build/<run-id>/{{PRJ_NAME}}/`. Журнал тестов и NUnit XML лежат в `.tmp/unity/<run-id>/{{PRJ_NAME}}/`. Проверка требует непустой отчёт текущего запуска со всеми пройденными тестами. Для покрытия Unity используется отдельная настройка Unity Code Coverage.

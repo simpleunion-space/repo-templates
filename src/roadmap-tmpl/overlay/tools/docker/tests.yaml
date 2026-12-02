@@ -11,5 +11,6 @@ services:
     command: ["python", "tools/scripts/tests.py"]
     volumes:
       - ../..:/workspace:ro
+      - ../../.tmp:/workspace/.tmp
     tmpfs:
       - /worktmp:mode=1777

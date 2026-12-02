@@ -1,15 +1,16 @@
 """Run optional Python unit tests and lint the Ansible sources."""
 
 import subprocess
-import sys
 from pathlib import Path
 
+from run_unit_tests import NO_TESTS, run_project_tests
+
+
 if __name__ == "__main__":
-    if any(path.is_file() for path in Path("tests").rglob("test_*.py")):
-        subprocess.run(
-            [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"],
-            check=True,
-        )
-    else:
+    ran_tests = run_project_tests()
+    if not ran_tests:
         print("No Python unit tests found under tests; skipping unittest.")
-    raise SystemExit(subprocess.run(["ansible-lint", "src"], check=False).returncode)
+    if any(path.suffix.casefold() in {".yml", ".yaml"} and path.is_file() for path in Path("src").rglob("*")):
+        raise SystemExit(subprocess.run(["ansible-lint", "--offline", "src"], check=False).returncode)
+    print("No YAML files found under src; skipping ansible-lint.")
+    raise SystemExit(0 if ran_tests else NO_TESTS)
