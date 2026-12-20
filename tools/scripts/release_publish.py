@@ -1,4 +1,4 @@
-"""Publish the catalog archive of a named release on GitHub and GitVerse."""
+"""Publish and verify the prepared catalog archive on each release host."""
 
 import json
 import os
@@ -11,12 +11,11 @@ from urllib.parse import quote, unquote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
 
-RELEASE_HOSTS = ("github", "gitverse")
+RELEASE_HOSTS = ("github", "gitverse", "gitflic")
 GITHUB_UPLOAD_BASE = "https://uploads.github.com"
 GITVERSE_API_BASE = "https://api.gitverse.ru"
+GITFLIC_API_BASE = "https://api.gitflic.ru"
 TRANSIENT_STATUS = frozenset({429, 500, 502, 503, 504})
-PEER_COMPARE_ATTEMPTS = 8
-PEER_COMPARE_DELAY = 15
 
 
 class ApiError(ValueError):
@@ -134,8 +133,8 @@ def is_prerelease(tag):
     return "-" in tag.split("+", 1)[0]
 
 
-def selected_release(records, tag):
-    matches = [record for record in records if record["tag_name"] == tag]
+def selected_release(records, tag, *, tag_field="tag_name"):
+    matches = [record for record in records if record[tag_field] == tag]
     if len(matches) > 1:
         raise ValueError(f"Multiple releases use {tag}")
     return matches[0] if matches else None
@@ -156,25 +155,31 @@ def listed_releases(api, path):
             return
 
 
-def repo_path(repository):
-    owner, name = repository.split("/")
-    if not owner or not name:
-        raise ValueError("The CI repository must identify owner/name")
-    return f"/repos/{component(owner)}/{component(name)}"
+def repo_path(repository, prefix="/repos"):
+    parts = repository.split("/")
+    if len(parts) != 2 or any(not part or part in {".", ".."} for part in parts):
+        raise ValueError("The release repository must identify owner/name")
+    owner, name = parts
+    return f"{prefix}/{component(owner)}/{component(name)}"
 
 
 def release_api(host):
-    github = host == "github"
-    repository = os.environ["GITHUB_REPOSITORY" if github else "GITVERSE_REPOSITORY"]
-    token = os.environ["GH_TOKEN" if github else "GITVERSE_API_TOKEN"].strip()
+    if host not in RELEASE_HOSTS:
+        raise ValueError(f"Unsupported release host: {host}")
+    repository = os.environ[f"{host.upper()}_REPOSITORY"]
+    token = os.environ[f"{host.upper()}_API_TOKEN"].strip()
     if not token:
         raise ValueError("The release credential is empty")
-    base = "https://api.github.com" if github else GITVERSE_API_BASE
-    accept = (
-        "application/vnd.github+json"
-        if github
-        else "application/vnd.gitverse.object+json;version=1"
-    )
+    if any(not 33 <= ord(character) <= 126 for character in token):
+        raise ValueError("The release credential contains invalid characters")
+    if host == "gitflic":
+        return Api(GITFLIC_API_BASE, f"token {token}", accept="application/json"), repo_path(
+            repository, "/project"
+        )
+    if host == "github":
+        base, accept = "https://api.github.com", "application/vnd.github+json"
+    else:
+        base, accept = GITVERSE_API_BASE, "application/vnd.gitverse.object+json;version=1"
     return Api(base, f"Bearer {token}", accept=accept), repo_path(repository)
 
 
@@ -190,16 +195,49 @@ def gitverse_release_by_tag(api, releases, tag):
     return release
 
 
-def check_gitverse_access(tag):
-    """Test access to GitVerse's repository and exact release for a verified tag."""
-    api, repository = release_api("gitverse")
+def gitflic_release_list(api, releases):
+    """Read all pages from the GitFlic HAL collection, including an empty collection."""
+    for number in count():
+        result = api.json("GET", f"{releases}?page={number}&size=30")
+        if not isinstance(result, dict):
+            raise TypeError(f"GET {releases} did not return a release collection")
+        metadata = result["page"]
+        total_pages = metadata["totalPages"]
+        if type(total_pages) is not int or total_pages < 0 or metadata["number"] != number:
+            raise ValueError("Invalid GitFlic release pagination")
+        batch = (result.get("_embedded") or {}).get("releaseTagModelList")
+        if batch is None and metadata["totalElements"] == 0:
+            batch = []
+        if not isinstance(batch, list):
+            raise TypeError(f"GET {releases} did not return a release list")
+        yield from batch
+        if number + 1 >= total_pages:
+            return
+
+
+def release_collection(host, repository):
+    return f"{repository}/release" if host == "gitflic" else f"{repository}/releases"
+
+
+def find_release(api, host, releases, tag):
+    if host == "github":
+        return selected_release(listed_releases(api, releases), tag)
+    if host == "gitverse":
+        return gitverse_release_by_tag(api, releases, tag)
+    return selected_release(gitflic_release_list(api, releases), tag, tag_field="tagName")
+
+
+def preflight(host, tag):
+    """Check read access and release lookup without creating or changing a release."""
+    api, repository = release_api(host)
     api.json("GET", repository)
-    print(f"GitVerse repository is accessible: {repository}", flush=True)
-    release = gitverse_release_by_tag(api, f"{repository}/releases", tag)
+    display = {"github": "GitHub", "gitverse": "GitVerse", "gitflic": "GitFlic"}[host]
+    print(f"{display} repository is accessible: {repository}", flush=True)
+    release = find_release(api, host, release_collection(host, repository), tag)
     if release is None:
-        print(f"GitVerse has no release for the verified tag {tag}", flush=True)
+        print(f"{display} has no release for the verified tag {tag}", flush=True)
     else:
-        print(f"GitVerse release for {tag} is accessible", flush=True)
+        print(f"{display} release for {tag} is accessible", flush=True)
 
 
 def github_upload_path(release, path):
@@ -221,55 +259,47 @@ def gitverse_asset_path(asset, path):
     return f"{path}/assets/{component(asset['id'])}/download"
 
 
-def compare_github_archive(repository, tag, filename, expected):
-    """Compare the public GitHub archive when the peer release is available."""
-    project = repo_path(repository).removeprefix("/repos")
-    route = f"{project}/releases/download/{component(tag)}/{component(filename)}"
-    api = Api("https://github.com", None, accept="application/octet-stream")
-    try:
-        contents = api.request("GET", route)
-    except REQUEST_ERRORS as error:
-        if not transient(error) and not (
-            isinstance(error, ApiError) and error.status in {403, 404}
-        ):
-            raise
+def matching_archive(api, host, releases, path, assets, filename, expected):
+    matches = [asset for asset in assets if asset["name"] == filename]
+    if not matches:
         return False
-    if contents != expected:
-        raise ValueError(f"GitHub and GitVerse archives differ for {tag}")
-    print(f"GitHub and GitVerse archives match for {tag}.")
+    if len(matches) != 1:
+        raise ValueError(f"Conflicting release asset: {filename}")
+    asset = matches[0]
+    accept = "application/octet-stream"
+    if host == "github":
+        download = f"{releases}/assets/{component(asset['id'])}"
+    elif host == "gitverse":
+        download = gitverse_asset_path(asset, path)
+        accept = None
+    else:
+        download = f"{path}/file/{component(asset['uuid'])}"
+    if api.request("GET", download, accept=accept) != expected:
+        raise ValueError(f"Conflicting release asset: {filename}")
     return True
 
 
-def gitverse_published_archive(api, repository, tag, filename):
-    releases = f"{repository}/releases"
-    release = gitverse_release_by_tag(api, releases, tag)
-    if release is None or release["draft"]:
-        return None
-    assets = [asset for asset in release.get("assets", []) if asset["name"] == filename]
-    if not assets:
-        return None
-    if len(assets) > 1:
-        raise ValueError(f"GitVerse release {tag} has multiple copies of {filename}")
+def gitflic_assets(release):
+    assets = release["attachmentFiles"]
+    if assets is None:
+        return []
+    if not isinstance(assets, list):
+        raise TypeError("GitFlic release did not contain an attachment list")
+    return assets
+
+
+def verify_published(host, tag, file):
+    """Compare the completed remote release attachment with the one prepared locally."""
+    api, repository = release_api(host)
+    releases = release_collection(host, repository)
+    release = find_release(api, host, releases, tag)
+    if release is None or (host != "gitflic" and release["draft"]):
+        raise ValueError(f"Published release {tag} not found on {host}")
     path = f"{releases}/{component(release['id'])}"
-    return api.request("GET", gitverse_asset_path(assets[0], path))
-
-
-def compare_published_archives(tag, filename):
-    """Verify both published attachments, allowing either platform to finish first."""
-    api, repository = release_api("gitverse")
-    peer = os.environ["GITVERSE_REPOSITORY"]
-    expected = None
-    for attempt in range(PEER_COMPARE_ATTEMPTS):
-        if expected is None:
-            expected = gitverse_published_archive(api, repository, tag, filename)
-        if expected is not None and compare_github_archive(peer, tag, filename, expected):
-            return
-        if attempt + 1 < PEER_COMPARE_ATTEMPTS:
-            sleep(PEER_COMPARE_DELAY)
-    missing = "GitVerse" if expected is None else "GitHub"
-    raise ValueError(
-        f"{missing} archive unavailable for {tag}. Run the GitVerse compare mode once it is published."
-    )
+    assets = gitflic_assets(release) if host == "gitflic" else release.get("assets", [])
+    if not matching_archive(api, host, releases, path, assets, file.name, file.read_bytes()):
+        raise ValueError(f"Missing release archive: {file.name}")
+    print(f"Published release {tag} on {host} matches the prepared archive")
 
 
 def upload_asset(api, github, upload_path, name, file):
@@ -291,12 +321,7 @@ def publish_draft_host(host, tag, file):
     api, repository = release_api(host)
     releases = f"{repository}/releases"
 
-    def find_release():
-        if github:
-            return selected_release(listed_releases(api, releases), tag)
-        return gitverse_release_by_tag(api, releases, tag)
-
-    release = find_release()
+    release = find_release(api, host, releases, tag)
     if release is None:
         draft = {
             "tag_name": tag,
@@ -313,7 +338,7 @@ def publish_draft_host(host, tag, file):
         except MUTATION_ERRORS as error:
             if not ambiguous_mutation(error):
                 raise
-            release = find_release()
+            release = find_release(api, host, releases, tag)
             if release is None:
                 raise
         else:
@@ -331,22 +356,8 @@ def publish_draft_host(host, tag, file):
 
     expected = file.read_bytes()
 
-    def matching_archive(assets):
-        matches = [asset for asset in assets if asset["name"] == file.name]
-        if not matches:
-            return False
-        if len(matches) != 1:
-            raise ValueError(f"Conflicting release asset: {file.name}")
-        asset = matches[0]
-        download = (
-            f"{releases}/assets/{component(asset['id'])}"
-            if github
-            else gitverse_asset_path(asset, path)
-        )
-        accept = "application/octet-stream" if github else None
-        if api.request("GET", download, accept=accept) != expected:
-            raise ValueError(f"Conflicting release asset: {file.name}")
-        return True
+    def matching_assets(assets):
+        return matching_archive(api, host, releases, path, assets, file.name, expected)
 
     assets = list(release.get("assets", []))
     if github and release["draft"]:
@@ -363,7 +374,7 @@ def publish_draft_host(host, tag, file):
                     if error.status != 404:
                         raise
                 assets.remove(asset)
-    present = matching_archive(assets)
+    present = matching_assets(assets)
     if not release["draft"]:
         if not present:
             raise ValueError(f"Missing release archive: {file.name}")
@@ -375,10 +386,10 @@ def publish_draft_host(host, tag, file):
         except MUTATION_ERRORS as error:
             if not ambiguous_mutation(error):
                 raise
-            if not matching_archive(refresh()["assets"]):
+            if not matching_assets(refresh()["assets"]):
                 raise
     release = refresh()
-    if not matching_archive(release["assets"]):
+    if not matching_assets(release["assets"]):
         raise ValueError(f"Missing release archive: {file.name}")
     if release["draft"]:
         try:
@@ -393,8 +404,65 @@ def publish_draft_host(host, tag, file):
             raise ValueError(f"Release {tag} was not confirmed as published")
 
 
+def publish_gitflic(tag, file):
+    """Create or resume a GitFlic release, whose REST API publishes at creation."""
+    host = "gitflic"
+    api, repository = release_api(host)
+    releases = release_collection(host, repository)
+    release = find_release(api, host, releases, tag)
+    if release is None:
+        payload = {
+            "title": tag,
+            "description": f"Catalog release {tag}.",
+            "tagName": tag,
+            "preRelease": is_prerelease(tag),
+            "attachProjectArchive": False,
+        }
+        try:
+            release = api.json("POST", releases, payload)
+        except MUTATION_ERRORS as error:
+            if not ambiguous_mutation(error):
+                raise
+            release = find_release(api, host, releases, tag)
+            if release is None:
+                raise
+        if release["tagName"] != tag:
+            raise ValueError(f"Unexpected GitFlic release for {tag}")
+
+    release_id = release["id"]
+    path = f"{releases}/{component(release_id)}"
+    expected = file.read_bytes()
+
+    def matching_assets(record):
+        return matching_archive(
+            api, host, releases, path, gitflic_assets(record), file.name, expected
+        )
+
+    def refresh():
+        record = api.json("GET", path)
+        if record["id"] != release_id or record["tagName"] != tag:
+            raise ValueError(f"Unexpected GitFlic release for {tag}")
+        return record
+
+    if matching_assets(release):
+        return
+    try:
+        api.upload(f"{path}/file", "files", file, name=file.name)
+    except MUTATION_ERRORS as error:
+        if not ambiguous_mutation(error):
+            raise
+        if not matching_assets(refresh()):
+            raise
+    else:
+        if not matching_assets(refresh()):
+            raise ValueError(f"Missing release archive: {file.name}")
+
+
 def publish(host, tag, file):
     if host not in RELEASE_HOSTS:
         raise ValueError(f"Unsupported release host: {host}")
-    publish_draft_host(host, tag, file)
+    if host == "gitflic":
+        publish_gitflic(tag, file)
+    else:
+        publish_draft_host(host, tag, file)
     print(f"Verified published release {tag} on {host}")

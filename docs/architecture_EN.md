@@ -46,19 +46,21 @@ repo-template/
 ├── CHANGELOG.md, CHANGELOG_EN.md  # catalog change history
 ├── README*, AGENTS*, CODESTYLE*, repo-template.code-workspace  # commands, guidelines, and workspace
 ├── .gitignore, .dockerignore, .editorconfig, .gitattributes, .yamllint  # Git, Docker, editor, and YAML settings
-├── .github/{workflows/,ISSUE_TEMPLATE/,PULL_REQUEST_TEMPLATE.md}  # releases, issue forms, and PR template
+├── .github/{ISSUE_TEMPLATE/,PULL_REQUEST_TEMPLATE.md}  # issue forms and PR template
 ├── docs/  # architecture, guides, and Jekyll configuration
 ├── make/{Makefile,common.mk}  # catalog targets and common task definitions
 ├── src/<profile>-tmpl/  # source files for the profiles below
 ├── tests/  # generation, update, build, and profile regression tests
-├── tools/{generators/,build_catalog.py,catalog-files.txt}  # generation, updates, and snapshots
-├── tools/docker/{Dockerfile,verify.yaml,build.yaml,tests.yaml,compose.yaml}  # catalog containers and tasks
+├── tools/{generators/,build_catalog.py}  # generation, updates, and snapshots
+├── tools/docker/{Dockerfile*,verify.yaml,build.yaml,tests.yaml,compose.yaml,release-checks.yaml}  # catalog containers and tasks
 └── tools/scripts/  # containers, verification, builds, tests, and releases
 ```
 
 `base-tmpl/.template/template.json` defines the shared contract. For every other profile, `.template/profile.json` defines inheritance, required paths, and removals. `overlay/` supplies project files and `fragments/` merge into shared files and Compose. The generator writes `templates.json` at the project root.
 
 `build` writes `builds/<component>/<config>/` for applicable builds (`catalog` and `site` in the catalog). `verify`, `build`, and `tests` write `reports/<check>/<run>/report.md`. The updater saves plans under `.tmp/template-update/` and Markdown under `reports/template-update/` in the project being updated. Tests and profile tools use `.tmp/` for temporary data, coverage, and logs.
+
+`release-prepare` saves the reviewed archive and static site under `builds/publication/release/v<SemVer>/`. `release-prepare` and `release-publish` write `reports/publication/<run>/report.md` and keep working copies in `.tmp/publication/`.
 
 Paths are relative to the generated repository. Each profile inherits its parent tree and lists files it adds or replaces. Removals follow the tree. `<name>` is the project name, and `<package>` is its Python slug with underscores. Named generation uses the selected component names in paths.
 

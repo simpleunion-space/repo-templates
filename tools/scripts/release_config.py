@@ -1,0 +1,95 @@
+"""Resolve publication destinations and read local API credentials."""
+
+import re
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from tools.generators.release import git
+
+HOSTS = {
+    "github": ("github.com", "GITHUB_API_TOKEN", "GITHUB_REPOSITORY"),
+    "gitverse": ("gitverse.ru", "GITVERSE_API_TOKEN", "GITVERSE_REPOSITORY"),
+    "gitflic": ("gitflic.ru", "GITFLIC_API_TOKEN", "GITFLIC_REPOSITORY"),
+}
+TOKEN_KEYS = tuple(settings[1] for settings in HOSTS.values())
+MAKE_ENV = ("MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS", "GNUMAKEFLAGS")
+ENV_FILE = "PUBLISH_ENV_FILE"
+
+
+def repository_name(url, host):
+    """Accept only the expected platform and an unambiguous owner/repository path."""
+    domain = HOSTS[host][0]
+    if scp := re.fullmatch(r"git@([^:]+):(.+)", url):
+        hostname, path = scp.groups()
+    else:
+        parsed = urlsplit(url)
+        if (
+            parsed.scheme not in {"https", "ssh"}
+            or parsed.password is not None
+            or parsed.username not in ({None} if parsed.scheme == "https" else {"git"})
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError(f"Invalid or credential-bearing {host} remote URL")
+        hostname, path = parsed.hostname, parsed.path.removeprefix("/")
+        if host == "gitflic" and parsed.scheme == "https":
+            path = path.removeprefix("project/")
+    path = path.removesuffix(".git")
+    if hostname != domain or not re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", path):
+        raise ValueError(f"The {host} remote must address an owner/repository on {domain}")
+    if any(segment in {".", ".."} for segment in path.split("/")):
+        raise ValueError(f"Invalid repository path for {host}")
+    return path
+
+
+def remote_url(root, host, *, push=False):
+    arguments = ["remote", "get-url", "--all"]
+    if push:
+        arguments.append("--push")
+    urls = git(root, *arguments, host).decode("utf-8").splitlines()
+    if len(urls) != 1:
+        raise ValueError(f"Configure exactly one {'push' if push else 'fetch'} URL for {host}")
+    repository_name(urls[0], host)
+    return urls[0]
+
+
+def repository_for_remote(root, host):
+    fetch = repository_name(remote_url(root, host), host)
+    push = repository_name(remote_url(root, host, push=True), host)
+    if fetch != push:
+        raise ValueError(f"The fetch and push repositories differ for {host}")
+    return fetch
+
+
+def unity_env_file(root, environment):
+    """Resolve the shared Unity credentials file before entering a temporary checkout."""
+    return (root / Path(environment.get("UNITY_ENV_FILE") or ".env")).resolve()
+
+
+def credentials(root, environment):
+    explicit = environment.get(ENV_FILE)
+    path = root / Path(explicit or ".env")
+    values = {}
+    if explicit or path.is_file():
+        try:
+            contents = path.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError) as error:
+            raise ValueError(f"Cannot read publication credentials from {path}") from error
+        for line in contents.splitlines():
+            key, equals, value = line.partition("=")
+            key = key.strip()
+            if equals and key in TOKEN_KEYS:
+                value = value.strip()
+                if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+                    value = value[1:-1]
+                values[key] = value
+    values.update((key, environment[key]) for key in TOKEN_KEYS if key in environment)
+    missing = [key for key in TOKEN_KEYS if not values.get(key, "").strip()]
+    if missing:
+        raise ValueError(f"Set {', '.join(missing)} in {path} or the process environment")
+    return values
+
+
+def without_publication_credentials(environment):
+    excluded = (*TOKEN_KEYS, *MAKE_ENV, ENV_FILE, "GITHUB_TOKEN", "REPO_RELEASE_TOKEN")
+    return {key: value for key, value in environment.items() if key.upper() not in excluded}

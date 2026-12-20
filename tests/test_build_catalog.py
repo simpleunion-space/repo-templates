@@ -21,8 +21,6 @@ from tools.build_catalog import (
     ARCHIVE_NAME,
     ARCHIVE_ROOT,
     ARTIFACT_TYPE,
-    INVENTORY_HEADER,
-    INVENTORY_NAME,
     MANIFEST_NAME,
     MANIFEST_SCHEMA_VERSION,
     PROFILES,
@@ -52,12 +50,11 @@ class CatalogBuildTests(unittest.TestCase):
     def setUp(self):
         (ROOT / ".tmp").mkdir(exist_ok=True)
 
-    def write_inventory(self, root, paths):
-        inventory = root / INVENTORY_NAME
-        inventory.parent.mkdir(parents=True, exist_ok=True)
-        inventory.write_text(
-            "\n".join((INVENTORY_HEADER, INVENTORY_NAME, *paths)) + "\n",
-            encoding="utf-8",
+    def track(self, root, *paths):
+        subprocess.run(["git", "init", "--quiet", root], check=True)
+        subprocess.run(
+            ["git", "-C", root, "-c", "core.autocrlf=false", "add", "-f", "--", *paths],
+            check=True,
         )
 
     def test_local_catalog_assets_are_deterministic_and_describe_all_profiles(
@@ -65,15 +62,26 @@ class CatalogBuildTests(unittest.TestCase):
     ) -> None:
         with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
             temporary_root = Path(temporary)
-            first = build_catalog_assets(ROOT, temporary_root / "first")
+            source = temporary_root / "catalog"
+            source.mkdir()
+            (source / "README.md").write_bytes(b"Catalog\n")
+            version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+            (source / "VERSION").write_text(version + "\n", encoding="utf-8")
+            for profile in PROFILES:
+                path = source / f"src/{profile}-tmpl/.template"
+                path.mkdir(parents=True)
+                manifest = "template.json" if profile == "base" else "profile.json"
+                (path / manifest).write_bytes(b"{}\n")
+            self.track(source, ".")
+            first = build_catalog_assets(source, temporary_root / "first")
             with tarfile.open(first.archive, mode="r:gz") as package:
                 package.extractall(temporary_root, filter="data")
+            self.track(temporary_root / ARCHIVE_ROOT, ".")
             second = build_catalog_assets(temporary_root / ARCHIVE_ROOT, temporary_root / "second")
 
             self.assertEqual(first.archive.read_bytes(), second.archive.read_bytes())
             self.assertEqual(first.manifest.read_bytes(), second.manifest.read_bytes())
             manifest = json.loads(first.manifest.read_text(encoding="utf-8"))
-            version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
             self.assertEqual(
                 {
                     "artifact_type": ARTIFACT_TYPE,
@@ -100,7 +108,7 @@ class CatalogBuildTests(unittest.TestCase):
                     all(member.mtime == 0 for member in package.getmembers()),
                 )
 
-    def test_builder_runs_without_a_git_directory_and_archives_content_changes(
+    def test_builder_selects_tracked_files_and_reads_working_tree_changes(
         self,
     ) -> None:
         with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
@@ -111,14 +119,20 @@ class CatalogBuildTests(unittest.TestCase):
             template.joinpath("marker.txt").write_text("one\n", encoding="utf-8")
             catalog.joinpath("README.md").write_text("Catalog\n", encoding="utf-8")
             catalog.joinpath("VERSION").write_text("1.0.0\n", encoding="utf-8")
-            self.write_inventory(catalog, ["README.md", "VERSION", "src/alpha-tmpl/marker.txt"])
             catalog.joinpath(".env").write_text("test-only confidential marker", encoding="utf-8")
+            catalog.joinpath(".env.example").write_text("KEY=\n", encoding="utf-8")
+            added = catalog / "новый файл.txt"
+            added.write_text("new\n", encoding="utf-8")
             generated = catalog / "release-assets"
             generated.mkdir()
             generated.joinpath("ignored.txt").write_text(
                 "local state\n",
                 encoding="utf-8",
             )
+            self.track(
+                catalog, "README.md", "VERSION", "src", ".env", ".env.example", "release-assets"
+            )
+            (catalog / "README.md").unlink()
 
             before = build_catalog_assets(
                 catalog,
@@ -126,6 +140,7 @@ class CatalogBuildTests(unittest.TestCase):
                 profiles=("alpha",),
             )
             template.joinpath("marker.txt").write_text("two\n", encoding="utf-8")
+            self.track(catalog, added.name)
             after = build_catalog_assets(
                 catalog,
                 temporary_root / "after",
@@ -134,40 +149,118 @@ class CatalogBuildTests(unittest.TestCase):
 
             self.assertEqual(before.manifest.read_bytes(), after.manifest.read_bytes())
             self.assertNotEqual(before.archive.read_bytes(), after.archive.read_bytes())
-            self.assertFalse((catalog / ".git").exists())
             with tarfile.open(before.archive, mode="r:gz") as package:
                 self.assertNotIn(
                     f"{ARCHIVE_ROOT}/release-assets/ignored.txt",
                     package.getnames(),
                 )
                 self.assertNotIn(f"{ARCHIVE_ROOT}/.env", package.getnames())
+                self.assertNotIn(f"{ARCHIVE_ROOT}/{added.name}", package.getnames())
+                self.assertNotIn(f"{ARCHIVE_ROOT}/README.md", package.getnames())
+                self.assertIn(f"{ARCHIVE_ROOT}/.env.example", package.getnames())
+            with tarfile.open(after.archive, mode="r:gz") as package:
+                self.assertIn(f"{ARCHIVE_ROOT}/{added.name}", package.getnames())
+                self.assertEqual(
+                    b"two\n",
+                    package.extractfile(f"{ARCHIVE_ROOT}/src/alpha-tmpl/marker.txt").read(),
+                )
 
-    def test_inventory_rejects_secret_paths_and_links(self):
+    def test_tracked_inputs_reject_unsafe_paths_and_links(self):
         with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
             root = Path(temporary)
             (root / "VERSION").write_text("1.0.0\n", encoding="utf-8")
-            for name in (".env", "nested/activation.UlF", "nested/CON.txt", "../outside"):
-                self.write_inventory(root, ["VERSION", name])
-                with self.assertRaisesRegex(ValueError, "snapshot inventory path"):
-                    build_catalog_assets(root, root / "assets", profiles=())
+            for name in ("nested/CON.txt", "../outside"):
+                with self.assertRaisesRegex(ValueError, "Unsafe or unresolved portable path"):
+                    catalog_builder.selection_paths(["VERSION", name])
+            for name in (".env", "nested/activation.UlF"):
+                with self.assertRaisesRegex(ValueError, "Local file is tracked"):
+                    catalog_builder.selection_paths(["VERSION", name], strict=True)
             alias = root / "Alias"
             try:
                 alias.symlink_to(root / "VERSION")
             except OSError:
                 self.skipTest("This filesystem cannot create a test symlink.")
-            self.write_inventory(root, ["VERSION", "Alias"])
+            self.track(root, "VERSION", "Alias")
             with self.assertRaisesRegex(ValueError, "Unsafe snapshot input"):
                 build_catalog_assets(root, root / "assets", profiles=())
 
-    def test_inventory_allows_env_example(self):
-        data = f"{INVENTORY_HEADER}\n{INVENTORY_NAME}\n.env.example\n".encode()
-        self.assertIn(".env.example", catalog_builder.parse_inventory(data))
+    def test_selection_rejects_case_collisions_and_accepts_env_example(self):
+        self.assertEqual(
+            [".env.example"], catalog_builder.selection_paths([".env.example", ".env"])
+        )
+        with self.assertRaisesRegex(ValueError, "Duplicate snapshot path"):
+            catalog_builder.selection_paths(["Guide.md", "guide.md"])
+
+    def test_make_build_selects_files_from_a_linked_worktree_on_the_host(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+            root = Path(temporary).resolve()
+            origin = root / "origin"
+            origin.mkdir()
+            (origin / "VERSION").write_bytes(b"1.0.0\n")
+            self.track(origin, "VERSION")
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    origin,
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "--quiet",
+                    "-m",
+                    "Fixture",
+                ],
+                check=True,
+            )
+            worktree = root / "Рабочая копия"
+            subprocess.run(
+                ["git", "-C", origin, "worktree", "add", "--quiet", "--detach", worktree],
+                check=True,
+            )
+            selection = []
+            secret_settings = dict.fromkeys(
+                (
+                    "UNITY_SERVICE_ACCOUNT_ID",
+                    "UNITY_SERVICE_ACCOUNT_SECRET",
+                    "UNITY_ENV_FILE",
+                    "COMPOSE_ENV_FILES",
+                    "GITHUB_API_TOKEN",
+                    "GITVERSE_API_TOKEN",
+                    "GITFLIC_API_TOKEN",
+                    "PUBLISH_ENV_FILE",
+                ),
+                "fixture",
+            )
+
+            def run(args, *, cwd, env, check):
+                self.assertEqual([sys.executable, "tools/scripts/run_compose.py", "build"], args)
+                self.assertEqual(worktree, cwd)
+                self.assertFalse(check)
+                self.assertTrue(secret_settings.keys().isdisjoint(env))
+                path = cwd / env["TEMPLATE_CATALOG_INPUTS"]
+                self.assertEqual(b"VERSION\0", path.read_bytes())
+                selection.append(path)
+                return subprocess.CompletedProcess(args, 0)
+
+            with (
+                patch.object(catalog_build, "subprocess") as process,
+                patch.object(catalog_builder, "validate_catalog", return_value=None),
+                patch.dict(os.environ, secret_settings),
+            ):
+                process.run.side_effect = run
+                self.assertEqual(0, catalog_build.build_from_make(worktree))
+            self.assertEqual(1, len(selection))
+            self.assertFalse(selection[0].exists())
 
     def test_snapshot_manifest_uses_the_archived_version(self):
         with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
             root = Path(temporary)
             (root / "VERSION").write_bytes(b"1.0.0\n")
-            self.write_inventory(root, ["VERSION"])
+            self.track(root, "VERSION")
             read_input = catalog_builder.read_input
 
             def read_then_edit(catalog, name):
@@ -190,7 +283,7 @@ class CatalogBuildTests(unittest.TestCase):
             root = Path(temporary)
             source = root / "VERSION"
             source.write_bytes(b"1.0.0\n")
-            self.write_inventory(root, ["VERSION"])
+            self.track(root, "VERSION")
             assets = build_catalog_assets(root, root / "assets", profiles=())
             expected = (assets.archive.read_bytes(), assets.manifest.read_bytes())
             source.write_bytes(b"not-a-version\n")

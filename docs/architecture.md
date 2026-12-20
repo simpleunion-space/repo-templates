@@ -46,19 +46,21 @@ repo-template/
 ├── CHANGELOG.md, CHANGELOG_EN.md  # история изменений каталога
 ├── README*, AGENTS*, CODESTYLE*, repo-template.code-workspace  # команды, правила и рабочая область
 ├── .gitignore, .dockerignore, .editorconfig, .gitattributes, .yamllint  # настройки Git, Docker, редактора и YAML
-├── .github/{workflows/,ISSUE_TEMPLATE/,PULL_REQUEST_TEMPLATE.md}  # публикация релизов, формы Issue и PR
+├── .github/{ISSUE_TEMPLATE/,PULL_REQUEST_TEMPLATE.md}  # формы Issue и PR
 ├── docs/  # архитектура, инструкции и конфигурация Jekyll
 ├── make/{Makefile,common.mk}  # цели каталога и общая обвязка
 ├── src/<profile>-tmpl/  # исходники описанных ниже профилей
 ├── tests/  # регрессии генерации, обновления, сборки и профилей
-├── tools/{generators/,build_catalog.py,catalog-files.txt}  # генерация, обновление и snapshot
-├── tools/docker/{Dockerfile,verify.yaml,build.yaml,tests.yaml,compose.yaml}  # контейнеры и задачи каталога
+├── tools/{generators/,build_catalog.py}  # генерация, обновление и snapshot
+├── tools/docker/{Dockerfile*,verify.yaml,build.yaml,tests.yaml,compose.yaml,release-checks.yaml}  # контейнеры и задачи каталога
 └── tools/scripts/  # контейнеры, проверки, сборка, тесты и релиз
 ```
 
 `base-tmpl/.template/template.json` описывает общий контракт. У остальных профилей `.template/profile.json` задаёт родителя, требования и исключения, `overlay/` поставляет файлы проекта, а `fragments/` сливаются с базовыми файлами и Compose. `templates.json` создаётся генератором в корне проекта.
 
 `build` создаёт `builds/<component>/<config>/` при успешной сборке (в каталоге компоненты `catalog` и `site`). `verify`, `build` и `tests` пишут отчёты в `reports/<check>/<run>/report.md`. Updater сохраняет план в `.tmp/template-update/` и Markdown в `reports/template-update/` обновляемого проекта. Тесты и профильные инструменты используют `.tmp/` для временных данных, coverage и журналов.
+
+`release-prepare` сохраняет проверенные архив и статический сайт в `builds/publication/release/v<SemVer>/`. `release-prepare` и `release-publish` пишут отчёты в `reports/publication/<run>/report.md` и используют `.tmp/publication/` для рабочих копий.
 
 Для каждого профиля показаны пути относительно корня сгенерированного проекта. Профили наследуют дерево родителя. В каждой ветке указаны добавленные или заменённые файлы. Исключения приведены после дерева. `<name>` — имя проекта, `<package>` — его Python slug с подчёркиваниями. В именованном режиме пути используют имена компонентов.
 

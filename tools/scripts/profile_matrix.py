@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from tools.build_catalog import PROFILES
 from tools.scripts.ci_checks import cleanup_profile
+from tools.scripts.release_config import unity_env_file, without_publication_credentials
 from tools.scripts.template_paths import checked_path
 
 TASKS = ("verify", "build", "tests")
@@ -128,17 +129,17 @@ def run(root, environment):
         credentials = runpy.run_path(
             str(root / "src/net-unity-tmpl/overlay/tools/scripts/unity_credentials.py")
         )
-        file = root / (environment.get("UNITY_ENV_FILE") or ".tmp/unity/.env")
-        file = file.resolve()
+        file = unity_env_file(root, environment)
         credentials["require_credentials"](
             credentials["read_credentials"](file), source=f"the Unity credentials file {file}"
         )
         preflight = "PASS"
         env = {
-            **credentials["without_credentials"](environment),
+            **without_publication_credentials(credentials["without_credentials"](environment)),
             "COMPOSE_DISABLE_ENV_FILE": "1",
             "PYTHON": sys.executable,
         }
+        env.pop("COMPOSE_ENV_FILES", None)
         logs = work / "logs"
         logs.mkdir(parents=True)
         code = logged_call(

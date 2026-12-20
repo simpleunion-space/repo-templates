@@ -60,8 +60,9 @@ Russian documentation is required; English documentation is optional.
 Run `make -f make/Makefile verify`, `make -f make/Makefile tests`, and
 `make -f make/Makefile build`. Tests cover manifests, generated layouts, updates,
 and linters. Build creates a local catalog archive and version manifest in `builds/catalog/debug` and a Jekyll site in `builds/site/debug`.
+The local archive contains the current contents of Git-tracked files. New files are included after `git add`.
 
-For a full local run, save the Unity keys in `.tmp/unity/.env` and run `make -f make/Makefile tests FULL=1`. The command checks all individual profiles, `net-all`, and `python-all`, including Unity CLI tasks on the host. [Full local run](https://simpleunion-space.github.io/repo-templates/development_EN/#full-local-run)
+For a full local run, save the Unity keys in `.env` at the catalog root and run `make -f make/Makefile tests FULL=1`. Store the publication API tokens in the same file. The command checks all individual profiles, `net-all`, and `python-all`, including Unity CLI tasks on the host. [Full local run](https://simpleunion-space.github.io/repo-templates/development_EN/#full-local-run)
 
 Every generated repository requires `src`, `make`, `tests`, `tools`, and `docs`. `make -f make/Makefile verify` checks the local `templates.json` contract and profile rules using only the generated repository and its verification image. Components have matching `src/` and `tests/` directories. Builds write `builds/<component>/<config>`. .NET API/Web/Worker, Python API/Web/Worker, and MkDocs preview add `tools/docker/compose.yaml`.
 
@@ -80,8 +81,8 @@ On GitVerse and GitFlic, open the Markdown template and copy it into the descrip
 
 On GitHub, select **Feature request** or **Bug report** when opening an issue. Pull requests use the bilingual checklist.
 
-Push the SemVer tag `vX.Y.Z` to GitHub and GitVerse to build and publish the archive on both platforms. The tag version must match `VERSION` in the tagged snapshot. [Release publishing and recovery](https://simpleunion-space.github.io/repo-templates/development_EN/#release-publishing)
+After committing, run `make -f make/Makefile release-prepare` and review the artifacts. Create a SemVer tag `vX.Y.Z` matching `VERSION`, manually push the source and tag to GitHub, GitVerse, and GitFlic, then run `make -f make/Makefile release-publish TAG=vX.Y.Z`. [Release publishing and recovery](https://simpleunion-space.github.io/repo-templates/development_EN/#release-publishing)
 
-The shared Make targets are `help`, `verify`, `build`, `tests`, `up`, and `down`. Containerized builds use the profile's build Compose file or `BUILD_COMPOSE_FILE`. Unity CLI runs Unity builds on the host. `CONFIG=Release` selects the Release configuration. `up/down` call Compose and `ENV=local_docker` enables a rebuild on startup. Catalog-only targets are `generate`, `update-plan`, `update-apply`, and `update-recover`.
+The shared Make targets are `help`, `verify`, `build`, `tests`, `up`, and `down`. Containerized builds use the profile's build Compose file or `BUILD_COMPOSE_FILE`. Unity CLI runs Unity builds on the host. `CONFIG=Release` selects the Release configuration. `up/down` call Compose and `ENV=local_docker` enables a rebuild on startup. Catalog-only targets are `generate`, `update-plan`, `update-apply`, `update-recover`, `release-prepare`, and `release-publish`.
 
 Final reports go to reports/<check>/<run>/report.md. XML, JSON and logs belong in .tmp/. The Ansible profile documents the optional Local VM integration.

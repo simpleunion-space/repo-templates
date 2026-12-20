@@ -15,7 +15,7 @@ import yaml
 from tools.generators.generate_repository import main as generate
 
 ROOT = Path(__file__).resolve().parents[1]
-DOCKER_TAG = r"(?:latest|[0-9][A-Za-z0-9_.-]*)"
+DOCKER_TAG = r"(?:latest|v?[0-9][A-Za-z0-9_.-]*)"
 PYTHON_CONSTRAINTS = r"(?:===|==|~=|!=|>=|<=|>|<)\s*\d[\w.!*+-]*"
 PYTHON_REQUIREMENT = (
     rf"[\w.-]+(?:\[[\w., -]+\])?\s*{PYTHON_CONSTRAINTS}"
@@ -32,7 +32,7 @@ VERSION_TOKENS = re.compile(r"\{\{(?:DOTNET_(?:SDK|RUNTIME)|PYTHON)_VERSION\}\}"
 
 
 def shell_commands(source):
-    """Split the installation commands used in Dockerfiles and workflows."""
+    """Split the installation commands used in Dockerfiles."""
     for line in source.replace("\\\n", " ").splitlines():
         lexer = shlex.shlex(line, posix=True, punctuation_chars=";&|")
         lexer.whitespace_split = True
@@ -54,7 +54,7 @@ class DependencyVersionsTest(unittest.TestCase):
         self.assertTrue(repository and delimiter and "@" not in image, image)
         self.assertRegex(tag, rf"^{DOCKER_TAG}$")
 
-    def assert_shell_packages(self, source, *, apt_wrapper=False):
+    def assert_shell_packages(self, source):
         tools = {
             "apt": "install",
             "apt-get": "install",
@@ -62,8 +62,6 @@ class DependencyVersionsTest(unittest.TestCase):
             "pip": "install",
             "gem": "install",
         }
-        if apt_wrapper:
-            tools["$@"] = "install"
         for command in shell_commands(source):
             if command[0].upper() == "RUN":
                 command = command[1:]
@@ -76,7 +74,7 @@ class DependencyVersionsTest(unittest.TestCase):
             tool = command[0].rsplit("/", 1)[-1]
             if command[1:2] == [tools.get(tool)]:
                 arguments = command[2:]
-                if tool in {"apt", "apt-get", "$@", "apk"}:
+                if tool in {"apt", "apt-get", "apk"}:
                     packages = [item for item in arguments if not item.startswith("-")]
                     constraint = r"(?:=|~|[<>]=?)" if tool == "apk" else "="
                     for package in packages:
@@ -142,29 +140,6 @@ class DependencyVersionsTest(unittest.TestCase):
         for service in services.values():
             if "image" in service:
                 self.assert_image(service["image"])
-
-    def test_workflow_versions(self):
-        for host in (".github", ".gitverse"):
-            for path in (ROOT / host / "workflows").glob("*.yaml"):
-                with self.subTest(path=path):
-                    workflows = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
-                    for job in workflows["jobs"].values():
-                        runner = job.get("runs-on")
-                        if isinstance(runner, str) and runner.endswith("-latest"):
-                            self.assertEqual((".gitverse", "ubuntu-latest"), (host, runner))
-                        if container := job.get("container"):
-                            self.assert_image(
-                                container["image"] if isinstance(container, dict) else container
-                            )
-                        self.assert_services(job.get("services", {}))
-                        for item in (job, *job.get("steps", [])):
-                            if (action := item.get("uses")) and not action.startswith("./"):
-                                if action.startswith("docker://"):
-                                    self.assert_image(action.removeprefix("docker://"))
-                                else:
-                                    self.assertRegex(action, r"^[^@\s]+@v[1-9]\d*$")
-                            if command := item.get("run"):
-                                self.assert_shell_packages(command, apt_wrapper=host == ".gitverse")
 
     def test_catalog_declares_versions(self):
         source = ROOT / "src"

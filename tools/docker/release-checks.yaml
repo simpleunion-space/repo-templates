@@ -1,0 +1,27 @@
+name: repo-template
+
+services:
+  wheel:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    working_dir: /workspace
+    command: ["python3", "-m", "tools.scripts.ci_checks", "wheel"]
+    volumes:
+      - ../..:/workspace:ro
+      - ../../reports:/workspace/reports
+    tmpfs:
+      - /tmp
+      - /workspace/.tmp:exec
+  browser:
+    build:
+      context: .
+      dockerfile: Dockerfile.browser
+    working_dir: /workspace
+    command: ["python", "-m", "tools.scripts.ci_checks", "browser"]
+    volumes:
+      - ../..:/workspace:ro
+      - ../../reports:/workspace/reports
+    tmpfs:
+      - /tmp
+      - /workspace/.tmp:exec

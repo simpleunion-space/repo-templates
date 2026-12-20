@@ -8,16 +8,17 @@ import io
 import json
 import os
 import stat
+import subprocess
 import sys
 import tarfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 if __package__:
-    from .scripts.template_paths import local_path, portable_path
+    from .scripts.template_paths import checked_path, local_path, portable_path
     from .scripts.template_receipt import version as semver
 else:
-    from scripts.template_paths import local_path, portable_path
+    from scripts.template_paths import checked_path, local_path, portable_path
     from scripts.template_receipt import version as semver
 
 ARTIFACT_TYPE = "local-repository-template-catalog-build"
@@ -25,8 +26,6 @@ MANIFEST_SCHEMA_VERSION = 3
 ARCHIVE_NAME = "repo-templates-catalog.tar.gz"
 MANIFEST_NAME = "repo-templates-catalog-manifest.json"
 ARCHIVE_ROOT = "repo-templates-catalog"
-INVENTORY_NAME = "tools/catalog-files.txt"
-INVENTORY_HEADER = "# repo-template snapshot inventory v1"
 PROFILES = (
     "base",
     "net",
@@ -67,9 +66,10 @@ def build_catalog_assets(
     output_directory: Path,
     *,
     profiles: tuple[str, ...] = PROFILES,
+    indexed_paths: list[str] | None = None,
 ) -> CatalogBuildAssets:
-    """Build a deterministic snapshot without reading Git metadata."""
-    entries, inventory = catalog_inventory(catalog_root)
+    """Build a deterministic snapshot of tracked files as they exist on disk."""
+    entries = catalog_paths(catalog_root, indexed_paths=indexed_paths)
     validate_catalog(entries, profiles)
     version_file = read_input(catalog_root, "VERSION")
     version = semver(version_file.decode("utf-8").strip())
@@ -78,24 +78,22 @@ def build_catalog_assets(
     archive = output_directory / ARCHIVE_NAME
     manifest = output_directory / MANIFEST_NAME
 
-    write_archive(
-        catalog_root, entries, {INVENTORY_NAME: inventory, "VERSION": version_file}, archive
-    )
+    write_archive(catalog_root, entries, {"VERSION": version_file}, archive)
     write_json(manifest, build_manifest(version, profiles))
     return CatalogBuildAssets(archive=archive, manifest=manifest)
 
 
-def validate_catalog(entries: list[str], profiles: tuple[str, ...]) -> None:
-    """Reject an inventory missing the catalog version or a profile source."""
+def validate_catalog(entries: list[str], profiles: tuple[str, ...] = PROFILES) -> None:
+    """Reject a selection missing the catalog version or a profile source."""
     if "VERSION" not in entries:
-        raise ValueError("The snapshot inventory must include VERSION")
+        raise ValueError("The snapshot must include tracked VERSION")
     for profile in profiles:
         if not any(path.startswith(f"src/{profile}-tmpl/") for path in entries):
-            raise ValueError(f"missing profile source in the snapshot inventory: {profile}")
+            raise ValueError(f"missing tracked profile source in the snapshot: {profile}")
 
 
 def local_snapshot_path(path: PurePosixPath) -> bool:
-    """Keep local state and credential formats outside even an explicit inventory."""
+    """Keep local state and credential formats outside even tracked inputs."""
     return local_path(path) or any(
         part.casefold() in SNAPSHOT_OUTPUT_DIRECTORIES or part.casefold().endswith(".egg-info")
         for part in path.parts
@@ -121,30 +119,58 @@ def read_input(root: Path, name: str) -> bytes:
         return stream.read()
 
 
-def catalog_inventory(root: Path) -> tuple[list[str], bytes]:
-    """Read the explicit source selection and validate portable path spelling."""
-    data = read_input(root, INVENTORY_NAME)
-    return parse_inventory(data), data
+def tracked_paths(root: Path, *, env=None) -> list[str]:
+    """Read tracked paths from the index, including staged additions."""
+    settings = {
+        key: value
+        for key, value in (os.environ if env is None else env).items()
+        if not key.upper().startswith("GIT_")
+    }
+    try:
+        command = ["git", "-C", str(root), "-c", f"safe.directory={root.resolve()}"]
+        if subprocess.check_output([*command, "rev-parse", "--show-prefix"], env=settings).strip():
+            raise ValueError("The catalog must be the root of a Git working tree")
+        data = subprocess.check_output([*command, "ls-files", "-z", "--cached"], env=settings)
+    except subprocess.CalledProcessError as error:
+        raise ValueError("Cannot select catalog inputs from the Git index") from error
+    return data.decode("utf-8").split("\0")[:-1]
 
 
-def parse_inventory(data: bytes) -> list[str]:
-    """Validate the inventory read from a working tree or tagged archive."""
-    lines = data.decode("utf-8").splitlines()
-    if not lines or lines[0] != INVENTORY_HEADER:
-        raise ValueError("Unsupported snapshot inventory format")
-    paths = lines[1:]
+def selection_paths(paths: list[str], *, strict=False) -> list[str]:
+    """Validate portable names and exclude local files from snapshot inputs."""
     seen = set()
+    selected = []
     for name in paths:
-        try:
-            path = portable_path(name, allow_tokens=True)
-        except ValueError as error:
-            raise ValueError(f"Invalid snapshot inventory path: {name!r}") from error
-        if local_snapshot_path(path) or name.casefold() in seen:
-            raise ValueError(f"Invalid or duplicate snapshot inventory path: {name!r}")
+        path = portable_path(name, allow_tokens=True)
+        if local_snapshot_path(path):
+            if strict:
+                raise ValueError(f"Local file is tracked in the release source: {name}")
+            continue
+        if name.casefold() in seen:
+            raise ValueError(f"Duplicate snapshot path: {name}")
         seen.add(name.casefold())
-    if INVENTORY_NAME not in paths:
-        raise ValueError("The snapshot inventory must include itself")
-    return sorted(paths)
+        selected.append(name)
+    return sorted(selected)
+
+
+def catalog_paths(root: Path, *, indexed_paths=None, strict=False, env=None) -> list[str]:
+    """Check selected paths against the working tree and omit deleted files locally."""
+    candidates = tracked_paths(root, env=env) if indexed_paths is None else indexed_paths
+    entries = []
+    for name in selection_paths(candidates, strict=strict):
+        try:
+            path = checked_path(root, PurePosixPath(name).parts)
+            info = path.lstat()
+        except FileNotFoundError:
+            if strict:
+                raise ValueError(f"Tracked snapshot input is missing: {name}") from None
+            continue
+        except ValueError as error:
+            raise ValueError(f"Unsafe snapshot input: {name}") from error
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"Unsafe snapshot input: {name}")
+        entries.append(name)
+    return entries
 
 
 def build_manifest(version, profiles) -> dict[str, object]:
@@ -160,7 +186,7 @@ def build_manifest(version, profiles) -> dict[str, object]:
 def write_archive(
     catalog_root: Path, entries: list[str], checked: dict[str, bytes], archive: Path
 ) -> None:
-    """Write the tar, reusing the validated inventory and version bytes."""
+    """Write the tar, reusing validated version bytes."""
     with (
         archive.open("wb") as archive_stream,
         gzip.GzipFile(
@@ -208,6 +234,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--catalog-root", type=Path, default=Path("."))
     parser.add_argument("--output-dir", required=True, type=Path)
+    parser.add_argument("--inputs-file", help=argparse.SUPPRESS)
     return parser.parse_args(argv)
 
 
@@ -215,7 +242,15 @@ def main(argv: list[str] | None = None) -> int:
     """Build artifacts and return a conventional process status."""
     args = parse_args(argv)
     try:
-        assets = build_catalog_assets(args.catalog_root, args.output_dir)
+        indexed_paths = None
+        if args.inputs_file:
+            name = portable_path(args.inputs_file).as_posix()
+            if not name.startswith(".tmp/"):
+                raise ValueError("Catalog inputs must be passed through .tmp/")
+            indexed_paths = read_input(args.catalog_root, name).decode("utf-8").split("\0")[:-1]
+        assets = build_catalog_assets(
+            args.catalog_root, args.output_dir, indexed_paths=indexed_paths
+        )
     except (OSError, ValueError) as error:
         print(f"Catalog build failed: {error}", file=sys.stderr)
         return 1

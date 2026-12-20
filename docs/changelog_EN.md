@@ -5,6 +5,14 @@ lang: en
 
 # Changelog
 
+## 1.1.1
+
+- Run all release checks and preparation locally before creating the tag.
+- Publish the reviewed archive locally to GitHub, GitVerse, and GitFlic and the prebuilt static site to GitHub Pages and GitVerse Pages.
+- Remove catalog cloud CI/CD workflows. Repeating publication resumes a partial release.
+- Store Unity keys and publication API tokens in a shared root `.env` that persists when clearing `.tmp`.
+- Build the local archive automatically from Git-tracked files using their current working-tree contents.
+
 ## 1.1.0
 
 - Compact template records keep settings for the selected profiles. The updater migrates existing records and preserves their managed file scope.

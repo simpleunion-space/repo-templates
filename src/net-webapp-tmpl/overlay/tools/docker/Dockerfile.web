@@ -8,7 +8,7 @@ RUN dotnet publish "src/{{PRJ_NAME}}.WebApp/{{PRJ_NAME}}.WebApp.csproj" --config
 
 FROM mcr.microsoft.com/dotnet/aspnet:{{DOTNET_RUNTIME_VERSION}}-noble
 
-RUN apt-get update && apt-get install --yes --no-install-recommends curl=8.5.0-2ubuntu10.16 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install --yes --no-install-recommends curl=8.5.0-2ubuntu10.17 && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 COPY --from=build /out/ .

@@ -1,13 +1,18 @@
 RUNTIME_SERVICE := workspace
 LOCAL_DOCKER_DOWN := down
-HELP_EXTRA := @echo Catalog commands: generate, update-plan, update-apply, update-recover, tests FULL=1
+override export COMPOSE_DISABLE_ENV_FILE := 1
+unexport COMPOSE_ENV_FILES
+HELP_EXTRA := @echo Catalog commands: generate, update-plan, update-apply, update-recover, tests FULL=1, release-prepare, release-publish TAG=vX.Y.Z
 include make/common.mk
+
+override runtime_env_file :=
+build: build_command := -m tools.scripts.build --from-make
 
 ifeq ($(FULL),1)
 tests: tests_command := -m tools.scripts.profile_matrix
 endif
 
-.PHONY: generate update-plan update-apply update-recover
+.PHONY: generate update-plan update-apply update-recover release-prepare release-publish
 
 PROFILE ?= base
 WITH_PROFILES ?=
@@ -33,9 +38,13 @@ export TEMPLATE_WORKERAPP_NAME := $(WORKERAPP_NAME)
 export TEMPLATE_UPDATE_PROJECT := $(PROJECT)
 export TEMPLATE_UPDATE_TO := $(TO)
 export TEMPLATE_UPDATE_PLAN := $(PLAN)
+export RELEASE_TAG := $(TAG)
 
 generate:
 	@"$(PYTHON)" tools/generators/generate_repository.py --from-make
 
 update-plan update-apply update-recover:
 	@"$(PYTHON)" tools/generators/update_repository.py --from-make $(@:update-%=%)
+
+release-prepare release-publish:
+	@"$(PYTHON)" -m tools.scripts.release_workflow $(@:release-%=%)

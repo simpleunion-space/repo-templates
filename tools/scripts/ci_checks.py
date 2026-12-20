@@ -1,8 +1,8 @@
-"""Run catalog CI checks and record a Markdown result for each stage."""
+"""Run local catalog checks and record a Markdown result for each stage."""
 
 import argparse
 import os
-import re
+import platform
 import shutil
 import subprocess
 import sys
@@ -14,8 +14,41 @@ from urllib.error import URLError
 from urllib.request import urlopen
 from uuid import uuid4
 
-from tools.build_catalog import catalog_inventory
+from tools.build_catalog import catalog_paths, validate_catalog
+from tools.generators.named import filesystem_path
+from tools.scripts.release_config import unity_env_file, without_publication_credentials
 from tools.scripts.run_compose import compose_status
+
+CHECK_ENV_EXCLUDED = {
+    "UNITY_SERVICE_ACCOUNT_ID",
+    "UNITY_SERVICE_ACCOUNT_SECRET",
+    "UNITY_ENV_FILE",
+    "LOCAL_VM",
+    "FULL",
+    "CATALOG_VERSION",
+    "PROFILE",
+    "COMPONENTS",
+    "NAME",
+    "DESTINATION",
+    "WITH_PROFILES",
+    "APIAPP_NAME",
+    "WORKERAPP_NAME",
+    "DOTNET_SDK_VERSION",
+    "TARGET_FRAMEWORK",
+    "PYTHON_VERSION",
+    "UNITY_VERSION",
+    "VERIFY_EXTRA_COMPOSE_FILE",
+    "VERIFY_BUILD",
+    "BUILD_COMPOSE_FILE",
+    "TESTS_COMPOSE_FILE",
+    "RUNTIME_FILE",
+    "RUNTIME_SERVICE",
+    "LOCAL_COMPOSE_FILE",
+    "LOCAL_DOCKER_COMPOSE_FILE",
+    "LOCAL_COMPOSE_SERVICES",
+    "LOCAL_DOCKER_COMPOSE_SERVICES",
+    "TEMPLATE_BROWSER_TESTS",
+}
 
 PROFILE_SMOKE = {
     "dotnet": (
@@ -34,6 +67,32 @@ PROFILE_SMOKE = {
     ),
     "mkdocs-site": ("PROFILE=mkdocs-site", {"site": (80, "/")}),
 }
+
+
+def checks_environment(env):
+    """Prevent release credentials and ambient Make overrides from reaching checks."""
+    return {
+        **{
+            key: value
+            for key, value in without_publication_credentials(env).items()
+            if key.upper() not in CHECK_ENV_EXCLUDED
+            and not key.upper().startswith(("COMPOSE_", "GIT_"))
+        },
+        "COMPOSE_DISABLE_ENV_FILE": "1",
+        "PYTHON": sys.executable,
+    }
+
+
+def write_stage_report(root, stage, service, status, reason):
+    output = root / "reports" / "ci" / uuid4().hex
+    try:
+        output.mkdir(parents=True)
+        (output / "report.md").write_text(
+            f"# {stage}\n\nService: {service}\n\nStatus: **{status}**\n\nReason: {reason}\n",
+            encoding="utf-8",
+        )
+    except OSError as error:
+        print(f"Could not write the {status} CI report for {stage}: {error}", file=sys.stderr)
 
 
 @contextmanager
@@ -60,15 +119,7 @@ def reported_stage(root, stage, service):
         status = "PASS"
         reason = "The stage completed."
     finally:
-        output = root / "reports" / "ci" / uuid4().hex
-        try:
-            output.mkdir(parents=True)
-            (output / "report.md").write_text(
-                f"# {stage}\n\nService: {service}\n\nStatus: **{status}**\n\nReason: {reason}\n",
-                encoding="utf-8",
-            )
-        except OSError as error:
-            print(f"Could not write the {status} CI report for {stage}: {error}", file=sys.stderr)
+        write_stage_report(root, stage, service, status, reason)
 
 
 def command(root, cwd, stage, service, *args, env=None):
@@ -77,58 +128,55 @@ def command(root, cwd, stage, service, *args, env=None):
 
 
 def make(root, cwd, stage, *arguments, env=None):
-    settings = {"PYTHON": sys.executable, **(os.environ if env is None else env)}
+    settings = {
+        "PYTHON": sys.executable,
+        **(checks_environment(os.environ) if env is None else env),
+    }
     command(root, cwd, stage, "Make", "make", "-f", "make/Makefile", *arguments, env=settings)
 
 
 def docker_checks(root):
-    check_inventory(root)
+    settings = checks_environment(os.environ)
+    check_inventory(root, env=settings)
     for action in ("verify", "tests", "build"):
-        make(root, root, action, action, "CONFIG=Release")
+        make(root, root, action, action, "CONFIG=Release", env=settings)
 
 
-def check_whitespace(root):
+def check_whitespace(root, *, env=None):
+    settings = checks_environment(os.environ) if env is None else env
     with reported_stage(root, "Committed whitespace", "Git"):
-        branch = os.environ.get("CHECK_BASE_REF")
-        base = os.environ.get("CHECK_BASE", "")
-        if base and re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", base) is None:
-            raise ValueError("Invalid whitespace comparison base")
-        if branch:
-            reference = f"refs/remotes/origin/{branch}"
-            subprocess.run(["git", "check-ref-format", reference], cwd=root, check=True)
-            arguments = ("diff", "--check", f"{reference}...HEAD")
-        elif base and base.strip("0"):
-            arguments = ("diff", "--check", base, "HEAD")
+        previous = subprocess.run(
+            ["git", "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", "HEAD^"],
+            cwd=root,
+            env=settings,
+            check=False,
+            capture_output=True,
+        )
+        if previous.returncode == 0:
+            reference = f"refs/tags/{previous.stdout.decode('utf-8').strip()}"
+            arguments = ("diff", "--check", reference, "HEAD", "--")
         else:
             arguments = ("show", "--format=", "--check", "HEAD")
-        subprocess.run(["git", *arguments], cwd=root, check=True)
+        subprocess.run(["git", *arguments], cwd=root, env=settings, check=True)
 
 
-def check_inventory(root):
-    """Prevent release inputs from exceeding the reviewed snapshot selection."""
-    with reported_stage(root, "Verify catalog inventory", "Git"):
-        expected, _ = catalog_inventory(root)
-        paths = (
-            subprocess.check_output(["git", "ls-files", "-z", "--cached"], cwd=root)
-            .decode("utf-8")
-            .split("\0")
-        )
-        tracked = set(paths) - {""}
-        if set(expected) != tracked:
-            missing = sorted(tracked.difference(expected))
-            extra = sorted(set(expected).difference(tracked))
-            raise ValueError(
-                f"Snapshot inventory differs from Git: missing={missing}, extra={extra}"
-            )
+def check_inventory(root, *, env=None):
+    """Require safe tracked inputs for the public release."""
+    with reported_stage(root, "Verify tracked catalog files", "Git"):
+        validate_catalog(catalog_paths(root, strict=True, env=env))
 
 
+@contextmanager
 def scratch(root):
     path = root / ".tmp"
     path.mkdir(exist_ok=True)
-    return tempfile.TemporaryDirectory(prefix="catalog-ci-", dir=path)
+    # Use extended paths for Python cleanup without exposing them to external tools.
+    with tempfile.TemporaryDirectory(prefix="catalog-ci-", dir=filesystem_path(path)) as directory:
+        yield path / Path(directory).name
 
 
-def portable_checks(root):
+def portable_checks(root, *, env=None):
+    settings = checks_environment(os.environ) if env is None else env
     with scratch(root) as directory:
         destination = Path(directory) / "Проект with spaces"
         make(
@@ -139,6 +187,7 @@ def portable_checks(root):
             "PROFILE=base",
             "NAME=NativeCatalogCheck",
             f"DESTINATION={destination}",
+            env=settings,
         )
         with reported_stage(root, "verify generated receipt", "native host"):
             if not (destination / "templates.json").is_file():
@@ -160,13 +209,20 @@ def portable_checks(root):
             "tests",
             "-p",
             test_file,
+            env=settings,
         )
 
 
 def cleanup_profile(root, project, name, env):
     with reported_stage(root, f"clean up {name}", "Docker Compose"):
         failed = []
-        for config in ("compose.yaml", "tests.yaml", "build.yaml", "verify.yaml"):
+        for config in (
+            "compose.yaml",
+            "tests.yaml",
+            "build.yaml",
+            "verify.yaml",
+            "release-checks.yaml",
+        ):
             path = Path("tools/docker") / config
             if not (project / path).is_file():
                 continue
@@ -194,14 +250,14 @@ def save_profile_reports(root, project):
         print(f"Could not save profile reports for {project.name}: {error}", file=sys.stderr)
 
 
-def profile_checks(root, name, *, python_version=None):
+def profile_checks(root, name, *, python_version=None, env=None):
     selection, runtime = PROFILE_SMOKE.get(name, (f"PROFILE={name}", {}))
     version = (f"PYTHON_VERSION={python_version}",) if python_version else ()
     label = f"{name} {python_version}" if python_version else name
     with scratch(root) as directory:
         destination = Path(directory) / f"catalog-smoke-{uuid4().hex[:12]}"
         env = {
-            **os.environ,
+            **(checks_environment(os.environ) if env is None else env),
             "COMPOSE_PROJECT_NAME": destination.name,
             "API_PORT": "0",
             "SERVER_PORT": "0",
@@ -378,45 +434,90 @@ def check_wheel(root):
 
 
 def browser_checks(root):
-    with scratch(root) as directory:
-        temporary = Path(directory)
-        venv = temporary / "python"
-        python = venv / "bin" / "python"
-        gems = temporary / "gems"
-        env = {
-            **os.environ,
-            "GEM_HOME": str(gems),
-            "PLAYWRIGHT_BROWSERS_PATH": str(temporary / "browser"),
-            "TEMPLATE_BROWSER_TESTS": "1",
-            "PATH": os.pathsep.join((str(gems / "bin"), os.environ["PATH"])),
-        }
-        jekyll = (root / "tools/docker/jekyll.version").read_text(encoding="utf-8").strip()
-        stages = (
-            ("Python environment", "venv", (sys.executable, "-m", "venv", venv)),
-            ("Browser test tools", "pip", (python, "-m", "pip", "install", "playwright==1.56.0")),
-            (
-                "Install Chromium",
-                "Playwright",
-                (python, "-m", "playwright", "install", "--only-shell", "chromium"),
-            ),
-            ("Install Jekyll", "Ruby", ("gem", "install", "--no-document", "jekyll", "-v", jekyll)),
-            (
-                "Documentation browser checks",
-                "Chromium",
-                (
-                    python,
-                    "-m",
-                    "unittest",
-                    "discover",
-                    "-s",
-                    "tests",
-                    "-p",
-                    "test_build_catalog.py",
-                ),
-            ),
+    command(
+        root,
+        root,
+        "Documentation browser checks",
+        "Chromium",
+        sys.executable,
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-p",
+        "test_build_catalog.py",
+        env={**checks_environment(os.environ), "TEMPLATE_BROWSER_TESTS": "1"},
+    )
+
+
+def local_release_checks(root, env):
+    """Run the mandatory catalog, full profile matrix and former CI checks locally."""
+    unity_file = unity_env_file(root, env)
+    settings = {
+        **checks_environment(env),
+        "COMPOSE_PROJECT_NAME": f"catalog-release-{uuid4().hex[:12]}",
+    }
+    try:
+        check_inventory(root, env=settings)
+        check_whitespace(root, env=settings)
+        make(root, root, "Catalog verify", "verify", "CONFIG=Release", env=settings)
+        make(
+            root,
+            root,
+            "Full profile matrix",
+            "tests",
+            "FULL=1",
+            "CONFIG=Release",
+            env={**settings, "UNITY_ENV_FILE": str(unity_file)},
         )
-        for stage, service, args in stages:
-            command(root, root, stage, service, *args, env=env)
+        make(root, root, "Catalog build", "build", "CONFIG=Release", env=settings)
+        portable_checks(root, env=settings)
+        for native_os in ("Windows", "Darwin"):
+            if native_os != platform.system():
+                write_stage_report(
+                    root,
+                    f"Native portability on {native_os}",
+                    "native host",
+                    "SKIP",
+                    "This operating system is not the local release host.",
+                )
+        for profile in ("dotnet", "python"):
+            profile_checks(root, profile, env=settings)
+        profile_checks(root, "python", python_version="3.13", env=settings)
+        for profile in ("mkdocs-site", "ansible", "salt", "roadmap"):
+            profile_checks(root, profile, env=settings)
+        compose = ["docker", "compose", "-f", "tools/docker/release-checks.yaml"]
+        for task in ("wheel", "browser"):
+            command(
+                root,
+                root,
+                f"Build {task} check image",
+                "Docker Compose",
+                *compose,
+                "build",
+                task,
+                env=settings,
+            )
+            command(
+                root,
+                root,
+                f"Catalog {task} check",
+                "Docker Compose",
+                *compose,
+                "run",
+                "--rm",
+                task,
+                env=settings,
+            )
+    finally:
+        failed = sys.exc_info()[0] is not None
+        try:
+            cleanup_profile(root, root, "catalog release checks", settings)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            if not failed:
+                raise
+            print(error, file=sys.stderr)
 
 
 def main():

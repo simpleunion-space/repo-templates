@@ -5,7 +5,7 @@ lang: en
 
 # Python tools
 
-Run public commands with `make -f make/Makefile <target>` from the repository root. Make, Compose, CI, and tests invoke the Python tools.
+Run public commands with `make -f make/Makefile <target>` from the repository root. Make, Compose, and tests invoke the Python tools.
 
 ## Catalog
 
@@ -16,17 +16,20 @@ Run public commands with `make -f make/Makefile <target>` from the repository ro
 | `tools/generators/named.py` | Composes named components and maps checks to their final paths. |
 | `tools/generators/release.py` | Replays a local SemVer tag using the generator from that tag. |
 | `tools/generators/update_repository.py` | Plans and applies a release update and recovers interrupted operations. |
-| `tools/build_catalog.py` | Creates the deterministic archive and catalog version manifest. |
-| `tools/scripts/build.py` | Builds the catalog archive and the Jekyll site. |
+| `tools/build_catalog.py` | Creates the deterministic archive of Git-tracked files and the catalog version manifest. |
+| `tools/scripts/build.py` | Selects archive inputs on the host and builds the catalog archive and Jekyll site in Compose. |
 | `tools/scripts/build_output.py` | Publishes staged build outputs and recovers after an interruption. Used by the catalog and its profiles. |
 | `tools/scripts/verify_template.py` | Checks base layout rules and unresolved tokens. |
 | `tools/scripts/verify.py` | Checks catalog files after base verification. |
 | `tools/scripts/tests.py` | Runs unittest, coverage, Ruff, and yamllint. |
 | `tools/scripts/profile_matrix.py` | Runs the full local profile matrix and writes a summary report. |
+| `tools/scripts/ci_checks.py` | Runs the additional local component, native portability, and runtime checks before release. |
 | `tools/scripts/check_root_coverage.py` | Checks Python coverage thresholds for the catalog. |
 | `tools/scripts/run_compose.py` | Runs Compose and profile-specific host tasks and writes a shared Markdown report. |
-| `tools/scripts/release_workflow.py` | Checks the tag version, runs the catalog checks, and prepares the archive. |
-| `tools/scripts/release_publish.py` | Publishes the archive, verifies its uploaded contents, and compares published archives on GitHub and GitVerse. |
+| `tools/scripts/release_workflow.py` | Prepares the local release before tagging and publishes the reviewed artifacts. |
+| `tools/scripts/release_publish.py` | Publishes the archive through the GitHub, GitVerse, and GitFlic APIs, verifies uploaded contents, and resumes publication. |
+| `tools/scripts/release_config.py` | Validates Git remotes and reads local publication tokens. |
+| `tools/scripts/release_pages.py` | Publishes prebuilt static content to gh-pages and checks both sites. |
 | `tests/prepare_cli_offline_image.py` | Builds a .NET image with Coverlet from a local package. |
 | `tests/cli_smoke_e2e.py` | Exercises the generated .NET CLI and its coverage in Docker. |
 
@@ -43,6 +46,7 @@ Automated checks under `tests/`:
 | `test_cli_smoke_coverage.py`, `test_coverage_integration.py` | Cover CLI instrumentation and complete .NET and Python coverage. |
 | `test_roadmap_contract.py`, `test_ansible_local_vm_contract.py` | Cover Roadmap and Local VM documentation contracts. |
 | `test_release_workflow.py` | Covers tags, archive reproducibility, conflicts, and interrupted uploads. |
+| `test_release_pages.py` | Tests static branch publication and verification of published pages using fixtures. |
 
 ## Generated repositories
 

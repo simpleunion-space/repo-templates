@@ -21,6 +21,7 @@ VERIFY_EXTRA_COMPOSE_FILE ?=
 VERIFY_BUILD ?= 1
 BUILD_COMPOSE_FILE ?= tools/docker/build.yaml
 TESTS_COMPOSE_FILE ?= tools/docker/tests.yaml
+build_command := tools/scripts/run_compose.py build
 tests_command := tools/scripts/run_compose.py tests
 
 export CONFIG ENV
@@ -35,7 +36,7 @@ verify:
 	@"$(PYTHON)" tools/scripts/run_compose.py verify
 
 build:
-	@"$(PYTHON)" tools/scripts/run_compose.py build
+	@"$(PYTHON)" $(build_command)
 
 tests:
 ifeq ($(LOCAL_VM),0)

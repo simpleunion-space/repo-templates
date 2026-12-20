@@ -61,8 +61,9 @@
 `make -f make/Makefile build`. Проверки охватывают манифесты, состав
 сгенерированных профилей, обновление и линтеры. Сборка создаёт локальные
 `builds/catalog/debug` и `builds/site/debug` с архивом каталога, манифестом версий и Jekyll-сайтом.
+Локальный архив содержит актуальное содержимое отслеживаемых Git файлов. Новые файлы включаются после `git add`.
 
-Для полного локального прогона сохраните ключи Unity в `.tmp/unity/.env` и запустите `make -f make/Makefile tests FULL=1`. Команда проверяет все одиночные профили, `net-all` и `python-all`, включая запуск Unity CLI на хосте. [Полный локальный прогон](https://simpleunion-space.github.io/repo-templates/development/#full-local-run)
+Для полного локального прогона сохраните ключи Unity в `.env` в корне каталога и запустите `make -f make/Makefile tests FULL=1`. В тот же файл добавляются API-токены публикации. Команда проверяет все одиночные профили, `net-all` и `python-all`, включая запуск Unity CLI на хосте. [Полный локальный прогон](https://simpleunion-space.github.io/repo-templates/development/#full-local-run)
 
 Во всех генерируемых репозиториях обязательны `src`, `make`, `tests`, `tools` и `docs`. `make -f make/Makefile verify` проверяет локальный контракт из `templates.json` и профильные правила. Для него достаточно файлов самого проекта и образа проверки. Компоненты размещаются в парных каталогах `src/` и `tests/`, а артефакты сборок — в `builds/<component>/<config>`. `tools/docker/compose.yaml` получают .NET API/Web/Worker, Python API/Web/Worker и MkDocs preview.
 
@@ -81,10 +82,10 @@
 
 На GitHub выберите **Feature request** или **Bug report** при создании Issue. Для Pull Request подставляется двуязычный чеклист.
 
-Отправка SemVer-тега `vX.Y.Z` на GitHub и GitVerse запускает сборку и публикацию архива на обеих площадках. Версия тега должна совпадать с `VERSION` в отмеченном снимке. [Публикация и восстановление релиза](https://simpleunion-space.github.io/repo-templates/development/#release-publishing)
+После коммита запустите `make -f make/Makefile release-prepare` и проверьте готовые материалы. Затем создайте SemVer-тег `vX.Y.Z` с версией из `VERSION`, отправьте исходники и тег вручную на GitHub, GitVerse и GitFlic и запустите `make -f make/Makefile release-publish TAG=vX.Y.Z`. [Публикация и восстановление релиза](https://simpleunion-space.github.io/repo-templates/development/#release-publishing)
 
 Профиль `roadmap` содержит проверки структуры и локальных ссылок; см. `src/roadmap-tmpl/AGENTS.md`.
 
-Единые цели Make — `help`, `verify`, `build`, `tests`, `up` и `down`. Контейнерная сборка использует профильный Compose-файл или `BUILD_COMPOSE_FILE`. Unity CLI запускает сборку Unity на хосте. `CONFIG=Release` выбирает конфигурацию Release. `up/down` вызывают Compose, а `ENV=local_docker` включает пересборку при запуске. Команды каталога — `generate`, `update-plan`, `update-apply` и `update-recover`.
+Единые цели Make — `help`, `verify`, `build`, `tests`, `up` и `down`. Контейнерная сборка использует профильный Compose-файл или `BUILD_COMPOSE_FILE`. Unity CLI запускает сборку Unity на хосте. `CONFIG=Release` выбирает конфигурацию Release. `up/down` вызывают Compose, а `ENV=local_docker` включает пересборку при запуске. Команды каталога — `generate`, `update-plan`, `update-apply`, `update-recover`, `release-prepare` и `release-publish`.
 
 Итоговые отчёты хранятся в reports/<проверка>/<прогон>/report.md. Технические XML, JSON и логи сохраняются в .tmp/. Local VM описан в профиле Ansible как опция, которую реализует владелец стенда.

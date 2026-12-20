@@ -4,6 +4,7 @@ import io
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr
@@ -91,6 +92,105 @@ class CiChecksTest(unittest.TestCase):
         target.parent.mkdir(parents=True)
         shutil.copyfile(ROOT / relative, target)
 
+    def test_local_release_checks_use_the_full_matrix_and_local_images(self):
+        source = self.root / "shared keys" / ".env"
+        environment = {
+            "GITHUB_API_TOKEN": "fixture",
+            "GITVERSE_API_TOKEN": "fixture",
+            "GITFLIC_API_TOKEN": "fixture",
+            "UNITY_SERVICE_ACCOUNT_SECRET": "fixture",
+            "PUBLISH_ENV_FILE": "fixture",
+            "MAKEFLAGS": "fixture",
+            "COMPOSE_FILE": "fixture",
+            "UNITY_ENV_FILE": str(source),
+            "PYTHON_VERSION": "3.13",
+        }
+        with (
+            patch.object(ci_checks, "check_inventory") as inventory,
+            patch.object(ci_checks, "check_whitespace") as whitespace,
+            patch.object(ci_checks, "make") as make,
+            patch.object(ci_checks, "portable_checks") as native,
+            patch.object(ci_checks, "profile_checks") as profiles,
+            patch.object(ci_checks, "command") as compose,
+            patch.object(ci_checks, "cleanup_profile") as cleanup,
+            patch.object(ci_checks.platform, "system", return_value="Windows"),
+        ):
+            ci_checks.local_release_checks(self.root, environment)
+
+        self.assertEqual(
+            [
+                ("verify", "CONFIG=Release"),
+                ("tests", "FULL=1", "CONFIG=Release"),
+                ("build", "CONFIG=Release"),
+            ],
+            [call.args[3:] for call in make.call_args_list],
+        )
+        self.assertEqual(
+            [
+                ("dotnet",),
+                ("python",),
+                ("python",),
+                ("mkdocs-site",),
+                ("ansible",),
+                ("salt",),
+                ("roadmap",),
+            ],
+            [call.args[1:] for call in profiles.call_args_list],
+        )
+        self.assertEqual("3.13", profiles.call_args_list[2].kwargs["python_version"])
+        self.assertEqual(
+            [
+                ("build", "wheel"),
+                ("run", "--rm", "wheel"),
+                ("build", "browser"),
+                ("run", "--rm", "browser"),
+            ],
+            [call.args[8:] for call in compose.call_args_list],
+        )
+        for call in (
+            inventory.call_args,
+            whitespace.call_args,
+            *make.call_args_list,
+            native.call_args,
+            *profiles.call_args_list,
+            *compose.call_args_list,
+        ):
+            settings = call.kwargs["env"]
+            self.assertTrue(
+                (set(environment) - {"UNITY_ENV_FILE"}).isdisjoint(settings),
+                "Publication credentials or ambient overrides reached a local check",
+            )
+            self.assertEqual("1", settings["COMPOSE_DISABLE_ENV_FILE"])
+            self.assertEqual(
+                inventory.call_args.kwargs["env"]["COMPOSE_PROJECT_NAME"],
+                settings["COMPOSE_PROJECT_NAME"],
+            )
+            if call == make.call_args_list[1]:
+                self.assertEqual(str(source.resolve()), settings["UNITY_ENV_FILE"])
+            else:
+                self.assertNotIn("UNITY_ENV_FILE", settings)
+        cleanup.assert_called_once()
+        (skip,) = (self.root / "reports" / "ci").glob("*/report.md")
+        self.assertIn("Status: **SKIP**", skip.read_text(encoding="utf-8"))
+
+    def test_local_release_checks_block_build_after_matrix_failure(self):
+        with (
+            patch.object(ci_checks, "check_inventory"),
+            patch.object(ci_checks, "check_whitespace"),
+            patch.object(
+                ci_checks, "make", side_effect=[None, subprocess.CalledProcessError(1, ["tests"])]
+            ) as make,
+            patch.object(ci_checks, "profile_checks") as profiles,
+            patch.object(ci_checks, "command") as compose,
+            patch.object(ci_checks, "cleanup_profile") as cleanup,
+            self.assertRaises(subprocess.CalledProcessError),
+        ):
+            ci_checks.local_release_checks(self.root, {})
+        self.assertEqual(2, make.call_count)
+        profiles.assert_not_called()
+        compose.assert_not_called()
+        cleanup.assert_called_once()
+
     def test_full_tests_entrypoint_is_opt_in(self):
         env = {**os.environ, "LOCAL_VM": "0"}
         command = ["make", "-n", "-f", "make/Makefile", "tests"]
@@ -99,10 +199,34 @@ class CiChecksTest(unittest.TestCase):
         self.assertIn(b"tools/scripts/run_compose.py tests", regular)
         self.assertIn(b"-m tools.scripts.profile_matrix", full)
 
+    def test_root_make_keeps_dotenv_out_of_compose(self):
+        (self.root / "make").mkdir()
+        (self.root / "tools/docker").mkdir(parents=True)
+        (self.root / "tools/docker/compose.yaml").touch()
+        (self.root / ".env").write_text("GITHUB_API_TOKEN=fixture-token\n", encoding="utf-8")
+        for name in ("Makefile", "common.mk"):
+            shutil.copyfile(ROOT / "make" / name, self.root / "make" / name)
+        (self.root / "probe.mk").write_text(
+            'probe:\n\t@"$(PYTHON)" -c "import os; '
+            "print(os.environ.get('COMPOSE_DISABLE_ENV_FILE')); "
+            "print(os.environ.get('COMPOSE_ENV_FILES'))\"\n",
+            encoding="utf-8",
+        )
+        command = ["make", "-f", "make/Makefile", "-f", "probe.mk", f"PYTHON={sys.executable}"]
+        ambient = {**os.environ, "COMPOSE_DISABLE_ENV_FILE": "0", "COMPOSE_ENV_FILES": ".env"}
+        output = subprocess.check_output([*command, "probe"], cwd=self.root, env=ambient)
+        self.assertEqual([b"1", b"None"], output.strip().splitlines())
+        for target in ("up", "down"):
+            output = subprocess.check_output([*command, "-n", target], cwd=self.root)
+            self.assertIn(b"docker compose", output)
+            self.assertNotIn(b"--env-file", output)
+        shutil.copyfile(ROOT / "src/base-tmpl/make/Makefile", self.root / "make/Makefile")
+        output = subprocess.check_output([*command, "-n", "up"], cwd=self.root)
+        self.assertIn(b"--env-file .env", output)
+
     def test_matrix_preflights_the_credentials_before_any_commands(self):
         self.install_credentials_reader()
-        env_file = self.root / ".tmp/unity/.env"
-        env_file.parent.mkdir(parents=True)
+        env_file = self.root / ".env"
         with patch.object(subprocess, "run") as process:
             with self.assertRaisesRegex(ValueError, "credentials file is missing"):
                 profile_matrix.run(self.root, {})
@@ -116,6 +240,30 @@ class CiChecksTest(unittest.TestCase):
         for report in reports:
             self.assertIn("Unity configuration: **FAIL**", report.read_text(encoding="utf-8"))
 
+    def test_shared_root_dotenv_survives_recreating_temporary_projects(self):
+        self.install_credentials_reader()
+        source = self.root / ".env"
+        contents = (
+            "UNITY_SERVICE_ACCOUNT_ID=matrix-test\nUNITY_SERVICE_ACCOUNT_SECRET=matrix-secret\n"
+            "GITHUB_API_TOKEN=fixture-gh\nGITVERSE_API_TOKEN=fixture-gv\nGITFLIC_API_TOKEN=fixture-gf\n"
+        )
+        source.write_text(contents, encoding="utf-8-sig")
+        with (
+            patch.object(
+                profile_matrix, "selections", return_value={"net-unity": ["PROFILE=net-unity"]}
+            ),
+            patch.object(profile_matrix, "logged_call", return_value=0) as logged,
+            patch.object(
+                profile_matrix, "profile", return_value=dict.fromkeys(profile_matrix.STAGES, "PASS")
+            ) as profile,
+        ):
+            for _ in range(2):
+                self.assertEqual(0, profile_matrix.run(self.root, {}))
+                self.assertEqual(source.resolve(), profile.call_args.args[-1])
+                self.assertEqual("1", logged.call_args.args[2]["COMPOSE_DISABLE_ENV_FILE"])
+                shutil.rmtree(self.root / ".tmp")
+                self.assertEqual(contents, source.read_text(encoding="utf-8-sig"))
+
     def test_matrix_routes_one_file_to_unity_and_finishes_after_a_unity_failure(self):
         self.install_credentials_reader()
         relative = Path("Общие настройки Unity/.env")
@@ -123,12 +271,18 @@ class CiChecksTest(unittest.TestCase):
         source.parent.mkdir()
         contents = (
             "UNITY_SERVICE_ACCOUNT_ID=matrix-test\nUNITY_SERVICE_ACCOUNT_SECRET=matrix-secret\n"
+            "GITHUB_API_TOKEN=fixture-gh\nGITVERSE_API_TOKEN=fixture-gv\nGITFLIC_API_TOKEN=fixture-gf\n"
         )
         source.write_text(contents, encoding="utf-8-sig")
         env = {
             "UNITY_ENV_FILE": str(relative),
             "UNITY_SERVICE_ACCOUNT_ID": "ambient-id",
             "UNITY_SERVICE_ACCOUNT_SECRET": "ambient-secret",
+            "GITHUB_API_TOKEN": "ambient-gh",
+            "GITVERSE_API_TOKEN": "ambient-gv",
+            "GITFLIC_API_TOKEN": "ambient-gf",
+            "PUBLISH_ENV_FILE": str(relative),
+            "COMPOSE_ENV_FILES": str(relative),
             "MAKEFLAGS": "UNITY_SERVICE_ACCOUNT_SECRET=ambient-secret",
         }
         cases = []
@@ -141,6 +295,11 @@ class CiChecksTest(unittest.TestCase):
                 {
                     "UNITY_SERVICE_ACCOUNT_ID",
                     "UNITY_SERVICE_ACCOUNT_SECRET",
+                    "GITHUB_API_TOKEN",
+                    "GITVERSE_API_TOKEN",
+                    "GITFLIC_API_TOKEN",
+                    "PUBLISH_ENV_FILE",
+                    "COMPOSE_ENV_FILES",
                     "MAKEFLAGS",
                 }.isdisjoint(env)
             )

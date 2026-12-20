@@ -445,6 +445,7 @@ class TemplateCatalogTests(unittest.TestCase):
                 "test_base_build_ignore.py",
                 "test_root_coverage.py",
                 "test_release_workflow.py",
+                "test_release_pages.py",
                 "test_versioned_update.py",
             },
             {path.name for path in (ROOT / "tests").iterdir() if path.is_file()},
@@ -537,6 +538,7 @@ class TemplateCatalogTests(unittest.TestCase):
                 "test_base_build_ignore.py",
                 "test_root_coverage.py",
                 "test_release_workflow.py",
+                "test_release_pages.py",
                 "test_versioned_update.py",
             },
             {path.name for path in (ROOT / "tests").iterdir() if path.is_file()},
@@ -613,142 +615,21 @@ class TemplateCatalogTests(unittest.TestCase):
         for readme in readmes:
             self.assertIn(f"({merge_template})", readme)
 
-    def test_gitverse_tag_push_and_manual_release_use_a_separate_source_checkout(self) -> None:
-        verse = yaml.load(
-            (ROOT / ".gitverse/workflows/release.yaml").read_text(encoding="utf-8"),
-            Loader=yaml.BaseLoader,
-        )
-        self.assertEqual({"push", "workflow_dispatch"}, set(verse["on"]))
-        self.assertEqual({"tags": ["v*"]}, verse["on"]["push"])
-        inputs = verse["on"]["workflow_dispatch"]["inputs"]
-        self.assertEqual({"tag", "mode"}, set(inputs))
-        self.assertEqual("string", inputs["tag"]["type"])
-        self.assertEqual("true", inputs["tag"]["required"])
-        self.assertEqual("choice", inputs["mode"]["type"])
-        self.assertEqual(["check", "publish", "compare"], inputs["mode"]["options"])
-        self.assertEqual("check", inputs["mode"]["default"])
-        release = verse["jobs"]["release"]
-        self.assertIn(
-            "gitverse.event_name == 'push' && startsWith(gitverse.ref, 'refs/tags/')",
-            release["if"],
-        )
-        self.assertIn(
-            "gitverse.event_name == 'workflow_dispatch' && gitverse.ref == 'refs/heads/master'",
-            release["if"],
-        )
-        self.assertEqual("ubuntu-latest", release["runs-on"])
-        self.assertEqual("release-tools", release["defaults"]["run"]["working-directory"])
-        for name, event, manual in (
-            ("RELEASE_TAG", "gitverse.ref_name", "inputs.tag"),
-            ("RELEASE_MODE", "'publish'", "inputs.mode"),
-        ):
-            self.assertEqual(
-                f"${{{{ gitverse.event_name == 'push' && {event} || {manual} }}}}",
-                release["env"][name],
-            )
-        steps = release["steps"]
-        checkouts = [step["with"] for step in steps if "actions/checkout@" in step.get("uses", "")]
-        self.assertEqual(["release-tools", "release-source"], [step["path"] for step in checkouts])
-        self.assertEqual("refs/tags/${{ env.RELEASE_TAG }}", checkouts[1]["ref"])
-        self.assertTrue(all(step["persist-credentials"] == "false" for step in checkouts))
-        access = next(step for step in steps if step["name"] == "Check GitVerse release API access")
-        self.assertNotIn("if", access)
-        commands = [step for step in steps if "run" in step and step["run"].startswith("python3")]
-        self.assertEqual(
-            [
-                f"python3 -m tools.scripts.release_workflow {stage} --source-root ../release-source"
-                for stage in (
-                    "gitverse-preflight",
-                    "checks",
-                    "archive",
-                    "publish --host gitverse",
-                    "gitverse-compare",
-                )
-            ],
-            [step["run"] for step in commands],
-        )
-        for step in commands[1:-1]:
-            self.assertEqual("${{ env.RELEASE_MODE == 'publish' }}", step["if"])
-        self.assertEqual(
-            "${{ env.RELEASE_MODE == 'publish' || env.RELEASE_MODE == 'compare' }}",
-            commands[-1]["if"],
-        )
-        token = "${{ secrets.REPO_RELEASE_TOKEN }}"
-        self.assertEqual(token, access["env"]["GITVERSE_API_TOKEN"])
-        self.assertEqual(token, commands[-2]["env"]["GITVERSE_API_TOKEN"])
-        self.assertEqual(token, commands[-1]["env"]["GITVERSE_API_TOKEN"])
+    def test_publication_is_local(self) -> None:
         for path in (".gitlab", ".gitlab-ci.yml", "gitflic-ci.yaml"):
             self.assertFalse((ROOT / path).exists(), path)
+        for host in (".github", ".gitverse"):
+            self.assertFalse(any((ROOT / host / "workflows").glob("*.y*ml")))
+        makefile = (ROOT / "make/Makefile").read_text(encoding="utf-8")
+        self.assertIn("release-prepare release-publish:", makefile)
+        self.assertIn("tools.scripts.release_workflow $(@:release-%=%)", makefile)
 
     def test_github_catalog_integration_is_root_only(self) -> None:
         github = ROOT / ".github"
         workflows = github / "workflows"
         self.assertTrue(github.is_dir())
         self.assertTrue((github / "PULL_REQUEST_TEMPLATE.md").is_file())
-        workflows_content = {
-            path.name: path.read_text(encoding="utf-8") for path in workflows.glob("*.yaml")
-        }
-        self.assertEqual({"ci.yaml", "release.yaml"}, set(workflows_content))
-        self.assertEqual(set(), {path.name for path in workflows.glob("*.yml")})
-        for name, content in workflows_content.items():
-            self.assertNotIn("pull_request_target", content, name)
-
-        release = workflows_content["release.yaml"]
-        self.assertIn("runs-on: ubuntu-24.04", release)
-        workflow = yaml.load(release, Loader=yaml.BaseLoader)
-        self.assertEqual({"push": {"tags": ["v*"]}}, workflow["on"])
-        self.assertEqual({"contents": "read"}, workflow["permissions"])
-        jobs = workflow["jobs"]
-        self.assertEqual({"checks", "archive", "publish"}, set(jobs))
-        for job in ("checks", "archive"):
-            self.assertNotIn("permissions", jobs[job])
-        self.assertEqual("checks", jobs["archive"]["needs"])
-        self.assertEqual({"contents": "write"}, jobs["publish"]["permissions"])
-        self.assertEqual("archive", jobs["publish"]["needs"])
-        self.assertEqual({"CONFIG", "RELEASE_TAG"}, set(workflow["env"]))
-        for job in jobs.values():
-            self.assertEqual("refs/tags/${{ env.RELEASE_TAG }}", job["steps"][0]["with"]["ref"])
-        archive = next(
-            step["with"]
-            for step in jobs["archive"]["steps"]
-            if step.get("with", {}).get("name") == "release-assets"
-        )
-        self.assertEqual("release-assets/*.tar.gz", archive["path"])
-        gitverse = yaml.load(
-            (ROOT / ".gitverse/workflows/release.yaml").read_text(encoding="utf-8"),
-            Loader=yaml.BaseLoader,
-        )
-        pinned_image = jobs["archive"]["container"]["image"]
-        self.assertEqual(pinned_image, gitverse["jobs"]["release"]["container"]["image"])
-        self.assertRegex(pinned_image, r"^python:\d+\.\d+\.\d+-bookworm$")
-        for path in (workflows / "ci.yaml", ROOT / ".gitverse/workflows/ci.yaml"):
-            content = path.read_text(encoding="utf-8")
-            ci = yaml.load(content, Loader=yaml.BaseLoader)
-            self.assertEqual({"push", "pull_request"}, set(ci["on"]))
-            self.assertEqual({"contents": "read"}, ci["permissions"])
-            self.assertNotIn("secrets.", content)
-            self.assertIn("Upload Markdown reports", content)
-            self.assertIn("ci_checks whitespace", content)
-        for content in (
-            *workflows_content.values(),
-            (ROOT / ".gitverse/workflows/release.yaml").read_text(encoding="utf-8"),
-            (ROOT / ".gitverse/workflows/ci.yaml").read_text(encoding="utf-8"),
-        ):
-            for action in re.findall(r"^\s+.*uses:\s+(\S+)", content, re.MULTILINE):
-                self.assertRegex(action, r"@v\d+(?:\.\d+){0,2}$")
-        self.assertIn("RELEASE_TAG", release)
-        self.assertIn("actions/checkout@", release)
-        for operation in ("source", "archive", "publish --host github"):
-            self.assertIn(f"python3 -m tools.scripts.release_workflow {operation}", release)
-        self.assertNotIn("shell: bash", release)
-        self.assertNotIn("run: |", release)
-        self.assertIn("GH_TOKEN", release)
-        self.assertIn("contents: write", release)
-        self.assertLess(
-            release.index("Create deterministic release archive"),
-            release.index("Upload and publish the release archive"),
-        )
-        self.assertIn("python3 -m tools.scripts.ci_checks docker", release)
+        self.assertFalse(any(workflows.glob("*.y*ml")))
 
         pull_request_template = (github / "PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8")
         for required_text in (

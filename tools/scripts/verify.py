@@ -15,16 +15,12 @@ else:
 def main():
     verify(catalog=True)
     version(Path("VERSION").read_text(encoding="utf-8").strip())
-    for name in (".github", ".github/workflows", "docs", "src/base-tmpl"):
+    for name in (".github", "docs", "src/base-tmpl"):
         if not Path(name).is_dir():
             raise ValueError(f"Required catalog directory is missing: {name}")
     for name in (
         ".yamllint",
-        ".github/workflows/release.yaml",
-        ".github/workflows/ci.yaml",
         ".github/PULL_REQUEST_TEMPLATE.md",
-        ".gitverse/workflows/release.yaml",
-        ".gitverse/workflows/ci.yaml",
         "CHANGELOG.md",
         "CHANGELOG_EN.md",
         "CONTRIBUTING.md",
@@ -48,18 +44,24 @@ def main():
         "tools/scripts/check_root_coverage.py",
         "tools/scripts/release_publish.py",
         "tools/scripts/release_workflow.py",
+        "tools/scripts/release_config.py",
+        "tools/scripts/release_pages.py",
         "tests/test_root_coverage.py",
         "tests/test_templates.py",
         "tests/test_build_catalog.py",
         "tools/build_catalog.py",
         "tools/scripts/build_output.py",
-        "tools/catalog-files.txt",
         "tools/scripts/ci_checks.py",
         "tools/scripts/profile_matrix.py",
         "tools/docker/jekyll.version",
+        "tools/docker/release-checks.yaml",
+        "tools/docker/Dockerfile.browser",
     ):
         if not Path(name).is_file():
             raise ValueError(f"Required catalog file is missing: {name}")
+    for folder in (".github/workflows", ".gitverse/workflows"):
+        if any(Path(folder).glob("*.y*ml")):
+            raise ValueError(f"Cloud workflows are not part of local publication: {folder}")
 
 
 if __name__ == "__main__":

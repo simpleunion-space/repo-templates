@@ -10,6 +10,8 @@ services:
     environment:
       TEMPLATE_BUILD_CONFIGURATION: ${TEMPLATE_BUILD_CONFIGURATION:-Debug}
       TEMPLATE_BUILD_OUTPUT: ${TEMPLATE_BUILD_OUTPUT:-builds}
+      TEMPLATE_SITE_BASEURL: ${TEMPLATE_SITE_BASEURL:-}
+      TEMPLATE_CATALOG_INPUTS: ${TEMPLATE_CATALOG_INPUTS:-}
     volumes:
       - ../..:/workspace:ro
       - ../../builds:/workspace/builds

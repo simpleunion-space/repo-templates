@@ -5,7 +5,7 @@ lang: ru
 
 # Python-инструменты
 
-Публичные команды запускаются из корня через `make -f make/Makefile <цель>`. Python-файлы ниже вызываются Make, Compose, CI и тестами.
+Публичные команды запускаются из корня через `make -f make/Makefile <цель>`. Python-файлы ниже вызываются Make, Compose и тестами.
 
 ## Каталог
 
@@ -16,17 +16,20 @@ lang: ru
 | `tools/generators/named.py` | Собирает именованные компоненты и переносит требования на их конечные пути. |
 | `tools/generators/release.py` | Воспроизводит локальный SemVer-тег его собственным генератором. |
 | `tools/generators/update_repository.py` | Планирует обновление, применяет его и восстанавливает прерванные операции. |
-| `tools/build_catalog.py` | Создаёт воспроизводимый архив и манифест версий каталога. |
-| `tools/scripts/build.py` | Собирает архив каталога и Jekyll-сайт. |
+| `tools/build_catalog.py` | Создаёт воспроизводимый архив отслеживаемых Git файлов и манифест версий каталога. |
+| `tools/scripts/build.py` | Определяет состав архива на хосте, запускает сборку архива каталога и Jekyll-сайта в Compose. |
 | `tools/scripts/build_output.py` | Публикует подготовленные результаты сборки и восстанавливает их после прерывания. Используется в каталоге и профилях. |
 | `tools/scripts/verify_template.py` | Проверяет базовые требования к структуре и токены. |
 | `tools/scripts/verify.py` | Проверяет обязательные файлы самого каталога после базовой проверки. |
 | `tools/scripts/tests.py` | Запускает unittest, покрытие, Ruff и yamllint. |
 | `tools/scripts/profile_matrix.py` | Запускает полный локальный прогон профилей и собирает сводный отчёт. |
+| `tools/scripts/ci_checks.py` | Выполняет дополнительные локальные проверки компонентов, нативной переносимости и runtime перед выпуском. |
 | `tools/scripts/check_root_coverage.py` | Проверяет пороги покрытия Python-кода каталога. |
 | `tools/scripts/run_compose.py` | Запускает задачи Compose и профильные задачи хоста, сохраняет общий Markdown-отчёт. |
-| `tools/scripts/release_workflow.py` | Сверяет версию тега, запускает проверки и готовит архив. |
-| `tools/scripts/release_publish.py` | Публикует архив, сверяет содержимое загруженного файла и сравнивает опубликованные архивы GitHub и GitVerse. |
+| `tools/scripts/release_workflow.py` | Выполняет локальную подготовку выпуска до тега и публикует проверенные материалы. |
+| `tools/scripts/release_publish.py` | Публикует архив через API GitHub, GitVerse и GitFlic, сверяет вложения и возобновляет публикацию. |
+| `tools/scripts/release_config.py` | Проверяет Git remotes и читает локальные токены публикации. |
+| `tools/scripts/release_pages.py` | Публикует готовую статику в gh-pages и проверяет оба сайта. |
 | `tests/prepare_cli_offline_image.py` | Создаёт .NET-образ с Coverlet из локального пакета. |
 | `tests/cli_smoke_e2e.py` | Проверяет запуск сгенерированного .NET CLI и его покрытие в Docker. |
 
@@ -43,6 +46,7 @@ lang: ru
 | `test_cli_smoke_coverage.py`, `test_coverage_integration.py` | Проверяют инструментирование CLI и полноту покрытия .NET и Python. |
 | `test_roadmap_contract.py`, `test_ansible_local_vm_contract.py` | Проверяют контракт Roadmap и документации Local VM. |
 | `test_release_workflow.py` | Проверяет теги, повторяемость архива, конфликты и возобновление загрузки файлов релиза. |
+| `test_release_pages.py` | Проверяет публикацию статической ветки и доступность готовых страниц на фикстурах. |
 
 ## Сгенерированные проекты
 
