@@ -12,8 +12,9 @@ lang: en
 | All profiles | `make -f make/Makefile tests FULL=1` | Catalog tests, generated projects, builds, and a report |
 | Build Debug | `make -f make/Makefile build` | Docker image/cache; writes `builds/{catalog,site}/debug` |
 | Build Release | `make -f make/Makefile build CONFIG=Release` | Docker image/cache; writes `builds/{catalog,site}/release` |
-| Prepare release | `make -f make/Makefile release-prepare` | Full local checks, archive and prebuilt site in `builds/publication/release/` |
-| Publish release | `make -f make/Makefile release-publish TAG=vX.Y.Z` | Publishes reviewed artifacts |
+| Prepare release | `make -f make/Makefile release-prepare` | Full local checks, TAR.GZ, ZIP and prebuilt site in `builds/publication/release/` |
+| Supplement a prepared release | `make -f make/Makefile release-prepare TAG=vX.Y.Z` | Prepares the missing ZIP from the reviewed TAR.GZ |
+| Publish release | `make -f make/Makefile release-publish TAG=vX.Y.Z` | Publishes two reviewed archives on two platforms |
 | Workspace | `make -f make/Makefile up` | Starts the local workspace; `ENV=local_docker` rebuilds it |
 
 On Windows, Linux, and macOS, use `make -f make/Makefile <target>`. Catalog-only targets are `generate`, `update-plan`, `update-apply`, `update-recover`, `release-prepare`, and `release-publish`. Make invokes Python and Docker Compose. Use `PYTHON` to choose the interpreter.
@@ -31,7 +32,6 @@ UNITY_SERVICE_ACCOUNT_ID=key_id
 UNITY_SERVICE_ACCOUNT_SECRET=key_secret
 GITHUB_API_TOKEN=github_token
 GITVERSE_API_TOKEN=gitverse_token
-GITFLIC_API_TOKEN=gitflic_token
 ```
 
 Run `make -f make/Makefile tests FULL=1`. The two Unity keys are sufficient for this run. To select a different file, set `UNITY_ENV_FILE="path to .env"`. Relative paths are resolved from the catalog root. Release preparation also uses the shared file from the original catalog.
@@ -49,24 +49,26 @@ Use numeric tags or an explicit `:latest` for Docker images. Use a version or a 
 ## Build outputs
 
 - In `builds/catalog/<config>/`, the local snapshot contains `repo-templates-catalog.tar.gz` and `repo-templates-catalog-manifest.json`. The manifest records the catalog and profile versions. Git on the host selects files using `git ls-files --cached`. The build reads the current file contents from disk, skips deleted files, and includes new files after `git add`. Local data and credentials are excluded. A Git working tree is required for the build.
-- In `builds/site/<config>/`, Jekyll builds the documentation from `docs/`. GitHub Pages and GitVerse Pages receive the locally built static site from the `gh-pages` branch.
-- GitHub, GitVerse, and GitFlic publish a locally prepared archive of the committed version with the matching `VERSION`. The file is named `repo-templates-v<SemVer>.tar.gz`, with `+` replaced by `_`. Format 3 (`tools/docker/release-archive.version`) checks the file set against the version's Git tree and normalizes tar metadata. Earlier releases retain support for their historical formats.
+- In `builds/site/<config>/`, Jekyll builds the documentation from `docs/` for local review. GitHub Pages and GitVerse Pages build and deploy the site from `master:/docs`.
+- GitHub and GitVerse publish locally prepared archives named `repo-templates-v<SemVer>.tar.gz` and `repo-templates-v<SemVer>.zip`, with `+` replaced by `_`. Format 3 (`tools/docker/release-archive.version`) checks the TAR.GZ file set against the version's Git tree and normalizes tar metadata. The ZIP is created from this archive with the same root directory, paths, permissions, and file contents. Both contain the matching `VERSION`. Earlier releases retain support for their historical TAR.GZ formats.
 
 ## Release publishing and recovery {#release-publishing}
 
-1. Commit the source changes, the new `VERSION`, and both CHANGELOG files. Run `make -f make/Makefile release-prepare` from a clean working tree. This tests the committed snapshot and builds the archive and site before a tag is created.
+1. Commit the source changes, the new `VERSION`, and both CHANGELOG files. Run `make -f make/Makefile release-prepare` from a clean working tree. This tests the committed snapshot and builds both archives and the site before a tag is created.
 2. Review the materials in `builds/publication/release/v<SemVer>/` and the report in `reports/publication/<run>/report.md`. Keep the working copy and check evidence in `.tmp/publication/<run>/` until publication finishes.
-3. Once preparation succeeds, manually create an annotated tag matching `VERSION` on the prepared commit and push source and tag to GitHub, GitVerse, and GitFlic.
-4. Configure the three publication API tokens in the shared root `.env` described above or set `PUBLISH_ENV_FILE` to select another file. Process environment values take precedence.
+3. Once preparation succeeds, manually create an annotated tag matching `VERSION` on the prepared commit and push source and tag to GitHub and GitVerse.
+4. Configure the two publication API tokens in the shared root `.env` described above or set `PUBLISH_ENV_FILE` to select another file. Process environment values take precedence.
 
-GitHub requires Contents: write access, GitVerse requires repository write access. For GitFlic, check project read and write permissions and release access. [GitFlic API](https://docs.gitflic.ru/latest/api/release/) · [GitFlic access tokens](https://docs.gitflic.ru/latest/api/access-token/)
+GitHub requires Contents: write access, GitVerse requires repository write access. Tokens are used for the release REST APIs. Pages write access is unnecessary.
 
-5. Run `make -f make/Makefile release-publish TAG=vX.Y.Z`. It compares the contents of the local and remote tags with the reviewed artifacts, performs read-only API preflight, publishes the same archive on all three platforms, then pushes and checks both sites. On retry it checks existing attachments and uploads missing files. If reviewed artifacts changed, prepare again. Publication tokens stay on the host.
+5. Run `make -f make/Makefile release-publish TAG=vX.Y.Z`. It validates the successful preparation record and both archives, fetches the pushed tag from each platform over public Git HTTPS, and compares its contents with the archives. It then performs read-only REST API preflight, publishes both files on both platforms, and compares the downloaded files byte for byte. On retry it checks existing attachments and uploads missing files, including to a published release when the platform allows updates. If the reviewed archives change, prepare again. The prepared site is available for local review. Publication tokens stay on the host for REST API access, and existing Git remote settings are preserved.
+
+For an already prepared and tagged release that contains only TAR.GZ, run `make -f make/Makefile release-prepare TAG=vX.Y.Z`. It validates the successful preparation and archive against the tag, adds the ZIP, and preserves the existing TAR.GZ byte for byte. The full checks for that snapshot do not need to be repeated. After reviewing the ZIP, retry `release-publish` with the same tag.
 
 ## Pages setup {#pages-setup}
 
-The static site is built locally with `/repo-templates` as its base path. Publication creates or updates the separate `gh-pages` branch with generated HTML, assets, and `.nojekyll`. On GitHub choose **Settings → Pages → Deploy from a branch → gh-pages → / (root)**. On GitVerse choose **Settings → Pages → Branch → gh-pages → root**. Keep GitVerse CI/CD enabled for built-in Pages deployment. The branch appears on the first publication run. After selecting the new source, retry publication if the site verification is pending. [GitHub Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site) · [GitVerse Pages](https://gitverse.ru/docs/pages/faq/)
+Both sites use built-in Pages deployment when changes are pushed to `master`. On GitHub choose **Settings → Pages → Deploy from a branch → master → /docs**. On GitVerse choose **Settings → Pages → Branch → master → /docs**. Keep GitVerse CI/CD enabled for built-in Pages deployment. `release-prepare` builds the site with `/repo-templates` as its base path for local review. Release publishing and Pages deployment operate independently. [GitHub Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site) · [GitVerse Pages](https://gitverse.ru/docs/pages/docs/from-branch/)
 
 ## Root base-tmpl contract
 
-The catalog uses the base path contract and adds `build.yaml` for builds and a local workspace in `compose.yaml`. Generated projects require `verify.yaml` and `tests.yaml`. Profiles with builds supply `build.yaml`. The .NET and Python API, Web, and Worker profiles and the MkDocs profile supply `compose.yaml` to run their services. The catalog contains `src/*-tmpl`, generator tests, extended Docker tooling, Jekyll documentation, and local publication tools for GitHub, GitVerse, and GitFlic.
+The catalog uses the base path contract and adds `build.yaml` for builds and a local workspace in `compose.yaml`. Generated projects require `verify.yaml` and `tests.yaml`. Profiles with builds supply `build.yaml`. The .NET and Python API, Web, and Worker profiles and the MkDocs profile supply `compose.yaml` to run their services. The catalog contains `src/*-tmpl`, generator tests, extended Docker tooling, Jekyll documentation, and local publication tools for GitHub and GitVerse.

@@ -26,10 +26,10 @@ lang: ru
 | `tools/scripts/ci_checks.py` | Выполняет дополнительные локальные проверки компонентов, нативной переносимости и runtime перед выпуском. |
 | `tools/scripts/check_root_coverage.py` | Проверяет пороги покрытия Python-кода каталога. |
 | `tools/scripts/run_compose.py` | Запускает задачи Compose и профильные задачи хоста, сохраняет общий Markdown-отчёт. |
-| `tools/scripts/release_workflow.py` | Выполняет локальную подготовку выпуска до тега и публикует проверенные материалы. |
-| `tools/scripts/release_publish.py` | Публикует архив через API GitHub, GitVerse и GitFlic, сверяет вложения и возобновляет публикацию. |
-| `tools/scripts/release_config.py` | Проверяет Git remotes и читает локальные токены публикации. |
-| `tools/scripts/release_pages.py` | Публикует готовую статику в gh-pages и проверяет оба сайта. |
+| `tools/scripts/release_workflow.py` | Готовит TAR.GZ и ZIP до тега, дополняет ранее подготовленный выпуск и координирует публикацию. |
+| `tools/scripts/release_publish.py` | Публикует оба архива через API GitHub и GitVerse, сверяет вложения и возобновляет публикацию. |
+| `tools/scripts/release_config.py` | Проверяет Git remotes, формирует HTTPS-адреса для чтения тегов и читает токены REST API. |
+| `tools/scripts/release_pages.py` | Проверяет локально собранную документацию при подготовке выпуска. |
 | `tests/prepare_cli_offline_image.py` | Создаёт .NET-образ с Coverlet из локального пакета. |
 | `tests/cli_smoke_e2e.py` | Проверяет запуск сгенерированного .NET CLI и его покрытие в Docker. |
 
@@ -45,8 +45,8 @@ lang: ru
 | `test_build_catalog.py`, `test_root_coverage.py` | Проверяют воспроизводимость архива и пороги покрытия. |
 | `test_cli_smoke_coverage.py`, `test_coverage_integration.py` | Проверяют инструментирование CLI и полноту покрытия .NET и Python. |
 | `test_roadmap_contract.py`, `test_ansible_local_vm_contract.py` | Проверяют контракт Roadmap и документации Local VM. |
-| `test_release_workflow.py` | Проверяет теги, повторяемость архива, конфликты и возобновление загрузки файлов релиза. |
-| `test_release_pages.py` | Проверяет публикацию статической ветки и доступность готовых страниц на фикстурах. |
+| `test_release_workflow.py` | Проверяет теги, соответствие ZIP и TAR.GZ, дополнение подготовленного выпуска, конфликты, возобновление загрузки. |
+| `test_release_pages.py` | Проверяет состав локально собранного сайта, языки и версии CHANGELOG на фикстурах. |
 
 ## Сгенерированные проекты
 

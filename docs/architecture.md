@@ -60,7 +60,7 @@ repo-template/
 
 `build` создаёт `builds/<component>/<config>/` при успешной сборке (в каталоге компоненты `catalog` и `site`). `verify`, `build` и `tests` пишут отчёты в `reports/<check>/<run>/report.md`. Updater сохраняет план в `.tmp/template-update/` и Markdown в `reports/template-update/` обновляемого проекта. Тесты и профильные инструменты используют `.tmp/` для временных данных, coverage и журналов.
 
-`release-prepare` сохраняет проверенные архив и статический сайт в `builds/publication/release/v<SemVer>/`. `release-prepare` и `release-publish` пишут отчёты в `reports/publication/<run>/report.md` и используют `.tmp/publication/` для рабочих копий.
+`release-prepare` сохраняет проверенные TAR.GZ, ZIP и статический сайт для локального просмотра в `builds/publication/release/v<SemVer>/`. С параметром `TAG` команда дополняет ранее проверенный выпуск ZIP-архивом. `release-publish` сверяет оба архива с локальным и удалёнными тегами через Git HTTPS и публикует их через REST API. GitHub и GitVerse собирают Pages из `master:/docs`. Обе команды пишут отчёты в `reports/publication/<run>/report.md` и используют `.tmp/publication/` для рабочих копий.
 
 Для каждого профиля показаны пути относительно корня сгенерированного проекта. Профили наследуют дерево родителя. В каждой ветке указаны добавленные или заменённые файлы. Исключения приведены после дерева. `<name>` — имя проекта, `<package>` — его Python slug с подчёркиваниями. В именованном режиме пути используют имена компонентов.
 

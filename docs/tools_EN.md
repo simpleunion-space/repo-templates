@@ -26,10 +26,10 @@ Run public commands with `make -f make/Makefile <target>` from the repository ro
 | `tools/scripts/ci_checks.py` | Runs the additional local component, native portability, and runtime checks before release. |
 | `tools/scripts/check_root_coverage.py` | Checks Python coverage thresholds for the catalog. |
 | `tools/scripts/run_compose.py` | Runs Compose and profile-specific host tasks and writes a shared Markdown report. |
-| `tools/scripts/release_workflow.py` | Prepares the local release before tagging and publishes the reviewed artifacts. |
-| `tools/scripts/release_publish.py` | Publishes the archive through the GitHub, GitVerse, and GitFlic APIs, verifies uploaded contents, and resumes publication. |
-| `tools/scripts/release_config.py` | Validates Git remotes and reads local publication tokens. |
-| `tools/scripts/release_pages.py` | Publishes prebuilt static content to gh-pages and checks both sites. |
+| `tools/scripts/release_workflow.py` | Prepares TAR.GZ and ZIP before tagging, supplements reviewed releases, and coordinates publication. |
+| `tools/scripts/release_publish.py` | Publishes both archives through the GitHub and GitVerse APIs, verifies attachments, and resumes publication. |
+| `tools/scripts/release_config.py` | Validates Git remotes, resolves HTTPS URLs for tag reads, and reads REST API tokens. |
+| `tools/scripts/release_pages.py` | Validates locally built documentation during release preparation. |
 | `tests/prepare_cli_offline_image.py` | Builds a .NET image with Coverlet from a local package. |
 | `tests/cli_smoke_e2e.py` | Exercises the generated .NET CLI and its coverage in Docker. |
 
@@ -45,8 +45,8 @@ Automated checks under `tests/`:
 | `test_build_catalog.py`, `test_root_coverage.py` | Cover reproducible archives and coverage thresholds. |
 | `test_cli_smoke_coverage.py`, `test_coverage_integration.py` | Cover CLI instrumentation and complete .NET and Python coverage. |
 | `test_roadmap_contract.py`, `test_ansible_local_vm_contract.py` | Cover Roadmap and Local VM documentation contracts. |
-| `test_release_workflow.py` | Covers tags, archive reproducibility, conflicts, and interrupted uploads. |
-| `test_release_pages.py` | Tests static branch publication and verification of published pages using fixtures. |
+| `test_release_workflow.py` | Covers tags, ZIP and TAR.GZ equivalence, supplementing prepared releases, conflicts, and interrupted uploads. |
+| `test_release_pages.py` | Tests the locally built site's inventory, languages, and changelog versions using fixtures. |
 
 ## Generated repositories
 

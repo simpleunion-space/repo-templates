@@ -75,13 +75,13 @@ See AGENTS_EN.md for agent operating rules.
 
 The documentation site builds from `docs/`. Navigation in these Markdown sources targets the built site. [GitHub Pages](https://simpleunion-space.github.io/repo-templates/index_EN/) · [GitVerse Pages](https://simpleunion-space.gitverse.site/repo-templates/index_EN/)
 
-On GitVerse and GitFlic, open the Markdown template and copy it into the description.
+On GitVerse, open the Markdown template and copy it into the description.
 
 [Feature](docs/issue-templates/Feature.md) · [Bug](docs/issue-templates/Bug.md) · [Merge request](.github/PULL_REQUEST_TEMPLATE.md)
 
 On GitHub, select **Feature request** or **Bug report** when opening an issue. Pull requests use the bilingual checklist.
 
-After committing, run `make -f make/Makefile release-prepare` and review the artifacts. Create a SemVer tag `vX.Y.Z` matching `VERSION`, manually push the source and tag to GitHub, GitVerse, and GitFlic, then run `make -f make/Makefile release-publish TAG=vX.Y.Z`. [Release publishing and recovery](https://simpleunion-space.github.io/repo-templates/development_EN/#release-publishing)
+After committing, run `make -f make/Makefile release-prepare` and review the artifacts. Create a SemVer tag `vX.Y.Z` matching `VERSION`, manually push the source and tag to GitHub and GitVerse, then run `make -f make/Makefile release-publish TAG=vX.Y.Z`. The command verifies tags over Git HTTPS and publishes TAR.GZ and ZIP archives through REST APIs. Built-in Pages deployment builds the sites from `master:/docs`. [Release publishing and recovery](https://simpleunion-space.github.io/repo-templates/development_EN/#release-publishing)
 
 The shared Make targets are `help`, `verify`, `build`, `tests`, `up`, and `down`. Containerized builds use the profile's build Compose file or `BUILD_COMPOSE_FILE`. Unity CLI runs Unity builds on the host. `CONFIG=Release` selects the Release configuration. `up/down` call Compose and `ENV=local_docker` enables a rebuild on startup. Catalog-only targets are `generate`, `update-plan`, `update-apply`, `update-recover`, `release-prepare`, and `release-publish`.
 

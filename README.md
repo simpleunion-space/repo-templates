@@ -76,13 +76,13 @@
 
 Сайт документации собирается из `docs/`. Навигация исходных Markdown-файлов рассчитана на собранный сайт. [GitHub Pages](https://simpleunion-space.github.io/repo-templates/) · [GitVerse Pages](https://simpleunion-space.gitverse.site/repo-templates/)
 
-На GitVerse и GitFlic откройте нужный Markdown-шаблон и скопируйте его в описание.
+На GitVerse откройте нужный Markdown-шаблон и скопируйте его в описание.
 
 [Фича](docs/issue-templates/Feature.md) · [Баг](docs/issue-templates/Bug.md) · [Запрос на слияние](.github/PULL_REQUEST_TEMPLATE.md)
 
 На GitHub выберите **Feature request** или **Bug report** при создании Issue. Для Pull Request подставляется двуязычный чеклист.
 
-После коммита запустите `make -f make/Makefile release-prepare` и проверьте готовые материалы. Затем создайте SemVer-тег `vX.Y.Z` с версией из `VERSION`, отправьте исходники и тег вручную на GitHub, GitVerse и GitFlic и запустите `make -f make/Makefile release-publish TAG=vX.Y.Z`. [Публикация и восстановление релиза](https://simpleunion-space.github.io/repo-templates/development/#release-publishing)
+После коммита запустите `make -f make/Makefile release-prepare` и проверьте готовые материалы. Затем создайте SemVer-тег `vX.Y.Z` с версией из `VERSION`, отправьте исходники и тег вручную на GitHub и GitVerse и запустите `make -f make/Makefile release-publish TAG=vX.Y.Z`. Команда проверяет теги по Git HTTPS и публикует архивы TAR.GZ и ZIP через REST API. Сайты собираются встроенными Pages из `master:/docs`. [Публикация и восстановление релиза](https://simpleunion-space.github.io/repo-templates/development/#release-publishing)
 
 Профиль `roadmap` содержит проверки структуры и локальных ссылок; см. `src/roadmap-tmpl/AGENTS.md`.
 

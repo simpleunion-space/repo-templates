@@ -1,6 +1,8 @@
 """Resolve publication destinations and read local API credentials."""
 
+import os
 import re
+import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -9,7 +11,6 @@ from tools.generators.release import git
 HOSTS = {
     "github": ("github.com", "GITHUB_API_TOKEN", "GITHUB_REPOSITORY"),
     "gitverse": ("gitverse.ru", "GITVERSE_API_TOKEN", "GITVERSE_REPOSITORY"),
-    "gitflic": ("gitflic.ru", "GITFLIC_API_TOKEN", "GITFLIC_REPOSITORY"),
 }
 TOKEN_KEYS = tuple(settings[1] for settings in HOSTS.values())
 MAKE_ENV = ("MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS", "GNUMAKEFLAGS")
@@ -32,8 +33,6 @@ def repository_name(url, host):
         ):
             raise ValueError(f"Invalid or credential-bearing {host} remote URL")
         hostname, path = parsed.hostname, parsed.path.removeprefix("/")
-        if host == "gitflic" and parsed.scheme == "https":
-            path = path.removeprefix("project/")
     path = path.removesuffix(".git")
     if hostname != domain or not re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", path):
         raise ValueError(f"The {host} remote must address an owner/repository on {domain}")
@@ -59,6 +58,49 @@ def repository_for_remote(root, host):
     if fetch != push:
         raise ValueError(f"The fetch and push repositories differ for {host}")
     return fetch
+
+
+def https_remote(host, repository):
+    """Use the verified repository name to address the public HTTPS Git endpoint."""
+    address = f"https://{HOSTS[host][0]}/{repository}.git"
+    if repository_name(address, host) != repository:
+        raise ValueError(f"Invalid repository name for {host}")
+    return address
+
+
+def public_git(root, *arguments):
+    """Read public Git refs without credentials or transport rewrites."""
+    env = {
+        key: value
+        for key, value in without_publication_credentials(os.environ).items()
+        if not key.upper().startswith("GIT_")
+    }
+    env.update(
+        GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_ALLOW_PROTOCOL="https",
+        GIT_TERMINAL_PROMPT="0",
+        GIT_NO_REPLACE_OBJECTS="1",
+        GIT_NO_LAZY_FETCH="1",
+        GIT_OPTIONAL_LOCKS="0",
+    )
+    return subprocess.run(
+        [
+            "git",
+            "-C",
+            str(root),
+            "-c",
+            "credential.helper=",
+            "-c",
+            "http.followRedirects=false",
+            "-c",
+            "http.sslVerify=true",
+            *arguments,
+        ],
+        env=env,
+        capture_output=True,
+        check=False,
+    )
 
 
 def unity_env_file(root, environment):
@@ -91,5 +133,14 @@ def credentials(root, environment):
 
 
 def without_publication_credentials(environment):
-    excluded = (*TOKEN_KEYS, *MAKE_ENV, ENV_FILE, "GITHUB_TOKEN", "REPO_RELEASE_TOKEN")
-    return {key: value for key, value in environment.items() if key.upper() not in excluded}
+    excluded = (
+        *MAKE_ENV,
+        ENV_FILE,
+        "GITHUB_TOKEN",
+        "REPO_RELEASE_TOKEN",
+    )
+    return {
+        key: value
+        for key, value in environment.items()
+        if key.upper() not in excluded and not key.upper().endswith("_API_TOKEN")
+    }

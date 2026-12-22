@@ -60,7 +60,7 @@ repo-template/
 
 `build` writes `builds/<component>/<config>/` for applicable builds (`catalog` and `site` in the catalog). `verify`, `build`, and `tests` write `reports/<check>/<run>/report.md`. The updater saves plans under `.tmp/template-update/` and Markdown under `reports/template-update/` in the project being updated. Tests and profile tools use `.tmp/` for temporary data, coverage, and logs.
 
-`release-prepare` saves the reviewed archive and static site under `builds/publication/release/v<SemVer>/`. `release-prepare` and `release-publish` write `reports/publication/<run>/report.md` and keep working copies in `.tmp/publication/`.
+`release-prepare` saves the reviewed TAR.GZ, ZIP, and the static site for local review under `builds/publication/release/v<SemVer>/`. With `TAG`, it supplements an already reviewed release with a ZIP archive. `release-publish` compares both archives with local and remote tags using Git HTTPS and publishes them through the REST APIs. GitHub and GitVerse build Pages from `master:/docs`. Both commands write `reports/publication/<run>/report.md` and keep working copies in `.tmp/publication/`.
 
 Paths are relative to the generated repository. Each profile inherits its parent tree and lists files it adds or replaces. Removals follow the tree. `<name>` is the project name, and `<package>` is its Python slug with underscores. Named generation uses the selected component names in paths.
 

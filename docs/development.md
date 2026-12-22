@@ -12,8 +12,9 @@ lang: ru
 | Все профили | `make -f make/Makefile tests FULL=1` | Тесты каталога, сгенерированные проекты, сборки и отчёт |
 | Build Debug | `make -f make/Makefile build` | Кэш Docker; результаты в `builds/{catalog,site}/debug` |
 | Build Release | `make -f make/Makefile build CONFIG=Release` | Кэш Docker; результаты в `builds/{catalog,site}/release` |
-| Подготовка выпуска | `make -f make/Makefile release-prepare` | Полный локальный прогон, архив и готовый сайт в `builds/publication/release/` |
-| Публикация | `make -f make/Makefile release-publish TAG=vX.Y.Z` | Публикация подготовленных материалов на площадках |
+| Подготовка выпуска | `make -f make/Makefile release-prepare` | Полный локальный прогон, TAR.GZ, ZIP и готовый сайт в `builds/publication/release/` |
+| Дополнение подготовленного выпуска | `make -f make/Makefile release-prepare TAG=vX.Y.Z` | Подготовка недостающего ZIP из проверенного TAR.GZ |
+| Публикация | `make -f make/Makefile release-publish TAG=vX.Y.Z` | Публикация двух подготовленных архивов на двух площадках |
 | Workspace | `make -f make/Makefile up` | Запускает локальный workspace; `ENV=local_docker` пересобирает контейнер |
 
 Публичные команды каталога запускаются через `make -f make/Makefile <цель>`. Дополнительные цели каталога — `generate`, `update-plan`, `update-apply`, `update-recover`, `release-prepare` и `release-publish`. Make вызывает Python и Docker Compose. `PYTHON` позволяет выбрать интерпретатор.
@@ -31,7 +32,6 @@ UNITY_SERVICE_ACCOUNT_ID=идентификатор_ключа
 UNITY_SERVICE_ACCOUNT_SECRET=секрет_ключа
 GITHUB_API_TOKEN=github_token
 GITVERSE_API_TOKEN=gitverse_token
-GITFLIC_API_TOKEN=gitflic_token
 ```
 
 Запустите `make -f make/Makefile tests FULL=1`. Для этого прогона достаточно двух ключей Unity в файле. При необходимости укажите другой файл через `UNITY_ENV_FILE="путь к .env"`. Относительный путь отсчитывается от корня каталога. Подготовка выпуска также использует общий файл из исходного каталога.
@@ -49,24 +49,26 @@ GITFLIC_API_TOKEN=gitflic_token
 ## Результаты сборки
 
 - В `builds/catalog/<config>/` локальный snapshot содержит `repo-templates-catalog.tar.gz` и `repo-templates-catalog-manifest.json`. Манифест хранит версии каталога и профилей. Git на хосте определяет состав через `git ls-files --cached`. Сборка читает актуальное содержимое файлов с диска, пропускает удалённые файлы и включает новые после `git add`. Локальные данные и секреты исключаются. Для сборки требуется рабочая копия Git.
-- В `builds/site/<config>/` Jekyll собирает документацию из `docs/`. GitHub Pages и GitVerse Pages получают собранную статику из ветки `gh-pages`.
-- Публичный релиз на GitHub, GitVerse и GitFlic содержит локально подготовленный архив зафиксированной версии с совпадающим `VERSION`. Имя файла — `repo-templates-v<SemVer>.tar.gz` с заменой `+` на `_`. Формат 3 (`tools/docker/release-archive.version`) сверяет состав с деревом файлов версии и нормализует метаданные tar. При работе с предыдущими выпусками поддерживаются их исторические форматы.
+- В `builds/site/<config>/` Jekyll собирает документацию из `docs/` для локального просмотра. GitHub Pages и GitVerse Pages самостоятельно собирают и публикуют сайт из `master:/docs`.
+- Публичный релиз на GitHub и GitVerse содержит локально подготовленные архивы `repo-templates-v<SemVer>.tar.gz` и `repo-templates-v<SemVer>.zip` с заменой `+` на `_`. Формат 3 (`tools/docker/release-archive.version`) сверяет состав TAR.GZ с деревом файлов версии и нормализует метаданные tar. ZIP формируется из этого архива с тем же корневым каталогом, путями, правами и содержимым файлов. Оба содержат совпадающий `VERSION`. При работе с предыдущими выпусками поддерживаются их исторические форматы TAR.GZ.
 
 ## Публикация и восстановление релиза {#release-publishing}
 
-1. Зафиксируйте изменения исходников с новой версией в `VERSION` и обоих CHANGELOG. Запустите `make -f make/Makefile release-prepare` в чистой рабочей копии. Скрипт проверяет зафиксированный снимок, выполняет полный локальный прогон и собирает архив и сайт до создания тега.
+1. Зафиксируйте изменения исходников с новой версией в `VERSION` и обоих CHANGELOG. Запустите `make -f make/Makefile release-prepare` в чистой рабочей копии. Скрипт проверяет зафиксированный снимок, выполняет полный локальный прогон и собирает оба архива и сайт до создания тега.
 2. Проверьте материалы в `builds/publication/release/v<SemVer>/` и отчёт `reports/publication/<запуск>/report.md`. Служебная копия и результаты проверок остаются в `.tmp/publication/<запуск>/`. Сохраните этот каталог до завершения публикации.
-3. После успешной подготовки создайте аннотированный тег с версией из `VERSION` на подготовленном коммите и вручную отправьте исходники и тег на GitHub, GitVerse и GitFlic.
-4. Настройте три API-токена публикации в общем корневом `.env`, описанном выше, или укажите `PUBLISH_ENV_FILE` с путём к другому файлу. Переменные окружения имеют приоритет над файлом.
+3. После успешной подготовки создайте аннотированный тег с версией из `VERSION` на подготовленном коммите и вручную отправьте исходники и тег на GitHub и GitVerse.
+4. Настройте два API-токена публикации в общем корневом `.env`, описанном выше, или укажите `PUBLISH_ENV_FILE` с путём к другому файлу. Переменные окружения имеют приоритет над файлом.
 
-GitHub требует право Contents: write для своего репозитория, GitVerse — запись в репозиторий. Для GitFlic проверьте доступ токена к проекту и релизам, включая чтение и запись. [GitFlic API](https://docs.gitflic.ru/latest/api/release/) · [Токены GitFlic](https://docs.gitflic.ru/latest/api/access-token/)
+GitHub требует право Contents: write для своего репозитория, GitVerse — запись в репозиторий. Токены используются для REST API релизов. Право записи Pages не требуется.
 
-5. Запустите `make -f make/Makefile release-publish TAG=vX.Y.Z`. Скрипт сравнивает содержимое локального и отправленных тегов с проверенными материалами, выполняет предварительные чтения API и публикует один архив на трёх площадках. Затем отправляет готовую статику на два сайта и проверяет доступность страниц и ресурсов. Повторный запуск проверяет существующие вложения и добавляет недостающие. При изменении подготовленных материалов нужно повторить подготовку. Токены публикации используются на хосте.
+5. Запустите `make -f make/Makefile release-publish TAG=vX.Y.Z`. Скрипт проверяет запись успешной подготовки и оба архива, получает отправленный тег с каждой площадки по публичному Git HTTPS и сверяет его содержимое с архивами. Затем выполняет предварительные чтения REST API, публикует оба файла на двух площадках и сверяет скачанные файлы побайтово. Повторный запуск проверяет существующие вложения и добавляет недостающие, в том числе к уже опубликованному релизу, если площадка разрешает его изменение. При изменении подготовленных архивов нужно повторить подготовку. Сайт в комплекте предназначен для локального просмотра. Токены публикации используются на хосте для REST API, а существующие настройки Git remotes сохраняются.
+
+Для уже подготовленного и отмеченного тегом выпуска, содержащего только TAR.GZ, запустите `make -f make/Makefile release-prepare TAG=vX.Y.Z`. Команда сверяет успешную подготовку и архив с тегом, дополняет комплект ZIP и сохраняет существующий TAR.GZ побайтово. Полный прогон для этого снимка повторять не требуется. После проверки ZIP повторите `release-publish` с тем же тегом.
 
 ## Настройка Pages {#pages-setup}
 
-Сайты собираются локально с базовым путём `/repo-templates`. При публикации скрипт создаёт или обновляет отдельную ветку `gh-pages` с готовыми HTML, ресурсами и `.nojekyll`. На GitHub в **Settings → Pages** выберите **Deploy from a branch**, `gh-pages` и `/ (root)`. На GitVerse в **Настройки → Страницы** выберите **Ветка**, `gh-pages` и корень. GitVerse CI/CD должен быть включён для встроенного развёртывания Pages. Ветка появится после первого запуска публикации. После настройки источника повторите публикацию, если проверка сайта ещё не прошла. [GitHub Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site) · [GitVerse Pages](https://gitverse.ru/docs/pages/faq/)
+Сайты публикуются встроенными механизмами площадок при отправке изменений в `master`. На GitHub в **Settings → Pages** выберите **Deploy from a branch**, `master` и `/docs`. На GitVerse в **Настройки → Страницы** выберите **Ветка**, `master` и `/docs`. GitVerse CI/CD должен быть включён для встроенного развёртывания Pages. `release-prepare` собирает сайт с базовым путём `/repo-templates` для локального просмотра. Публикация релизов и развёртывание Pages выполняются независимо. [GitHub Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site) · [GitVerse Pages](https://gitverse.ru/docs/pages/docs/from-branch/)
 
 ## Контракт base-tmpl в корне
 
-Каталог использует базовый контракт путей и добавляет Compose-конфигурацию `build.yaml` и локальный workspace в `compose.yaml`. В сгенерированном проекте `verify.yaml` и `tests.yaml` обязательны. `build.yaml` появляется у профилей со сборкой, а `compose.yaml` для запуска приложений создаётся у профилей API, Web и Worker в ветках .NET и Python и у MkDocs. В каталог входят `src/*-tmpl`, тесты генератора, расширенные Docker-инструменты, Jekyll-документация и инструменты локальной публикации на GitHub, GitVerse и GitFlic.
+Каталог использует базовый контракт путей и добавляет Compose-конфигурацию `build.yaml` и локальный workspace в `compose.yaml`. В сгенерированном проекте `verify.yaml` и `tests.yaml` обязательны. `build.yaml` появляется у профилей со сборкой, а `compose.yaml` для запуска приложений создаётся у профилей API, Web и Worker в ветках .NET и Python и у MkDocs. В каталог входят `src/*-tmpl`, тесты генератора, расширенные Docker-инструменты, Jekyll-документация и инструменты локальной публикации на GitHub и GitVerse.

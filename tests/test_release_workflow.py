@@ -7,6 +7,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from contextlib import redirect_stdout
 from http.client import IncompleteRead
 from pathlib import Path
@@ -139,28 +140,37 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     @staticmethod
     def tokens():
-        return {
-            key: "fixture-token"
-            for key in ("GITHUB_API_TOKEN", "GITVERSE_API_TOKEN", "GITFLIC_API_TOKEN")
-        }
+        return {key: "fixture-token" for key in ("GITHUB_API_TOKEN", "GITVERSE_API_TOKEN")}
 
     def test_prepare_before_tag_and_publish_reviewed_materials_on_all_hosts(self):
+        self.assertEqual(("github", "gitverse"), publisher.RELEASE_HOSTS)
+        self.assertEqual(publisher.RELEASE_HOSTS, tuple(release_config.HOSTS))
         prepared = self.prepare_fixture()
         original = (prepared / "repo-templates-v1.0.0.tar.gz").read_bytes()
+        original_zip = (prepared / "repo-templates-v1.0.0.zip").read_bytes()
         self.assertEqual("", self.git("tag", "--list"))
         self.git("tag", "-a", "v1.0.0", "-m", "Reviewed")
+        # A local preview can be edited without affecting the prepared release archive.
+        (prepared / "site/index.html").write_bytes(b"changed local preview")
         with (
             patch.object(workflow, "verify_remote_tag") as remote,
-            patch.object(workflow, "repository_for_remote", return_value="owner/repo"),
+            patch.object(
+                workflow, "repository_for_remote", return_value="owner/repo"
+            ) as repository,
             patch.object(workflow, "preflight") as preflight,
             patch.object(workflow, "publish") as publish,
-            patch.object(workflow, "verify_published") as verify,
-            patch.object(workflow, "publish_site") as pages,
+            patch.object(workflow, "verify_published", return_value="API") as verify,
+            patch.object(workflow, "read_site") as read_site,
+            patch.object(workflow, "validate_site") as validate_site,
             patch.object(workflow, "local_release_checks") as checks,
+            patch.object(workflow, "git", wraps=workflow.git) as git,
         ):
             workflow.publish_prepared(self.root, "v1.0.0", self.tokens())
             self.assertEqual(
-                list(publisher.RELEASE_HOSTS), [item.args[1] for item in remote.call_args_list]
+                list(publisher.RELEASE_HOSTS), [item.args[1] for item in repository.call_args_list]
+            )
+            self.assertEqual(
+                list(publisher.RELEASE_HOSTS), [item.args[0] for item in remote.call_args_list]
             )
             self.assertEqual(
                 list(publisher.RELEASE_HOSTS), [item.args[0] for item in preflight.call_args_list]
@@ -169,13 +179,60 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 list(publisher.RELEASE_HOSTS), [item.args[0] for item in publish.call_args_list]
             )
             self.assertEqual(
-                list(publisher.RELEASE_HOSTS), [item.args[0] for item in verify.call_args_list]
+                [host for host in publisher.RELEASE_HOSTS for _ in range(2)],
+                [item.args[0] for item in verify.call_args_list],
             )
-            self.assertEqual(
-                ["github", "gitverse"], [item.args[1] for item in pages.call_args_list]
-            )
-            self.assertEqual(original, publish.call_args.args[2].read_bytes())
+            tar, zip_file = publish.call_args.args[2]
+            self.assertEqual(original, tar.read_bytes())
+            self.assertEqual(original_zip, zip_file.read_bytes())
+            self.assertFalse((tar.parent / "site").exists())
+            read_site.assert_not_called()
+            validate_site.assert_not_called()
+            self.assertFalse(any(item.args[1] in {"push", "commit"} for item in git.call_args_list))
             checks.assert_not_called()
+
+    def test_prepare_existing_adds_zip_without_rebuilding_or_replacing_tar(self):
+        prepared = self.prepare_fixture()
+        tag = "v1.0.0"
+        self.git("tag", "-a", tag, "-m", "Reviewed")
+        receipt = json.loads((prepared / workflow.PREPARATION).read_bytes())
+        reference = self.root / ".tmp/publication" / receipt["run"] / "prepared"
+        name = workflow.zip_name(tag)
+        original = (prepared / workflow.artifact_name(tag)).read_bytes()
+        original_zip = (prepared / name).read_bytes()
+        original_site = (prepared / "site/index.html").read_bytes()
+        # Simulate the prepared materials from the TAR.GZ-only publisher.
+        (prepared / name).unlink()
+        (reference / name).unlink()
+        with (
+            patch.object(workflow, "publish") as publish,
+            self.assertRaisesRegex(ValueError, "Prepare both archives first"),
+        ):
+            workflow.publish_prepared(self.root, tag, self.tokens())
+            publish.assert_not_called()
+        # The tagged release is used even when the working tree has changed.
+        (self.root / "VERSION").write_text("1.0.1\n", encoding="utf-8")
+        with patch.object(workflow, "local_release_checks") as checks:
+            self.assertEqual(tag, workflow.prepare(self.root, {"RELEASE_TAG": tag}))
+            self.assertEqual(original, (prepared / workflow.artifact_name(tag)).read_bytes())
+            self.assertEqual(original_zip, (prepared / name).read_bytes())
+            self.assertEqual(original_site, (prepared / "site/index.html").read_bytes())
+            self.assertFalse((reference / name).exists())
+            new_receipt = (prepared / workflow.PREPARATION).read_bytes()
+            self.assertNotEqual(receipt["run"], json.loads(new_receipt)["run"])
+            self.assertEqual(tag, workflow.prepare(self.root, {"RELEASE_TAG": tag}))
+            self.assertEqual(new_receipt, (prepared / workflow.PREPARATION).read_bytes())
+            self.assertEqual(original_zip, (prepared / name).read_bytes())
+            checks.assert_not_called()
+
+    def test_prepare_existing_rejects_missing_or_changed_preparation(self):
+        with self.assertRaisesRegex(ValueError, "Missing or invalid prepared file"):
+            workflow.prepare(self.root, {"RELEASE_TAG": "v1.0.0"})
+        prepared = self.prepare_fixture()
+        self.git("tag", "-a", "v1.0.0", "-m", "Reviewed")
+        (prepared / "repo-templates-v1.0.0.zip").write_bytes(b"changed ZIP")
+        with self.assertRaisesRegex(ValueError, "materials changed"):
+            workflow.prepare(self.root, {"RELEASE_TAG": "v1.0.0"})
 
     def test_publish_refuses_missing_tag_and_changed_prepared_materials(self):
         prepared = self.prepare_fixture()
@@ -183,7 +240,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Local release tag v1.0.0"):
                 workflow.publish_prepared(self.root, "v1.0.0", self.tokens())
             self.git("tag", "-a", "v1.0.0", "-m", "Reviewed")
-            (prepared / "site/index.html").write_bytes(b"changed site")
+            (prepared / "repo-templates-v1.0.0.tar.gz").write_bytes(b"changed archive")
             with self.assertRaisesRegex(ValueError, "materials changed"):
                 workflow.publish_prepared(self.root, "v1.0.0", self.tokens())
             publish.assert_not_called()
@@ -219,12 +276,56 @@ class ReleaseWorkflowTests(unittest.TestCase):
         remote = self.directory / "remote-check"
         remote.mkdir()
         workflow.git(remote, "init", "--quiet")
-        with patch.object(workflow, "remote_url", return_value=str(self.root)):
+        address = "https://github.com/owner/repo.git"
+
+        def fixture_git(checkout, *arguments):
+            self.assertIn(address, arguments)
+            arguments = [str(self.root) if arg == address else arg for arg in arguments]
+            return subprocess.run(
+                ["git", "-C", str(checkout), *arguments],
+                capture_output=True,
+                check=False,
+            )
+
+        with patch.object(workflow, "public_git", side_effect=fixture_git) as transport:
             payload = prepared / "repo-templates-v1.0.0.tar.gz"
-            workflow.verify_remote_tag(self.root, "github", "v1.0.0", remote, payload)
+            workflow.verify_remote_tag("github", "owner/repo", "v1.0.0", remote, payload)
+            self.assertEqual(
+                [
+                    call(remote, "ls-remote", "--exit-code", "--refs", address, "refs/tags/v1.0.0"),
+                    call(
+                        remote,
+                        "fetch",
+                        "--quiet",
+                        "--no-tags",
+                        "--depth=1",
+                        address,
+                        "refs/tags/v1.0.0",
+                    ),
+                ],
+                transport.call_args_list,
+            )
+            self.assertEqual("v1.0.0", self.git("tag", "--list"))
             self.git("tag", "-d", "v1.0.0")
             with self.assertRaisesRegex(ValueError, "push it before publication"):
-                workflow.verify_remote_tag(self.root, "github", "v1.0.0", remote, payload)
+                workflow.verify_remote_tag("github", "owner/repo", "v1.0.0", remote, payload)
+
+    def test_remote_tag_network_errors_are_distinct_from_missing_tag(self):
+        for statuses, message in (
+            ([128], "Could not read release tag"),
+            ([0, 128], "Could not fetch release tag"),
+            ([2], "is missing"),
+        ):
+            with (
+                self.subTest(statuses=statuses),
+                patch.object(
+                    workflow,
+                    "public_git",
+                    side_effect=[subprocess.CompletedProcess([], status) for status in statuses],
+                ),
+                self.assertRaisesRegex(ValueError, message),
+            ):
+                workflow.verify_remote_tag("gitverse", "owner/repo", "v1.0.0", self.root, None)
 
     def test_archive_for_prerelease_and_metadata_is_reproducible(self):
         (self.root / "VERSION").write_bytes(f"{TAG[1:]}\n".encode("ascii"))
@@ -292,6 +393,36 @@ class ReleaseWorkflowTests(unittest.TestCase):
         workflow.archive(self.root, tag, ref)
         self.assertEqual(original, archive.read_bytes())
         workflow.verify_prepared_archive(self.root, tag, ref, archive)
+
+    def test_zip_contains_the_same_unicode_paths_modes_and_bytes(self):
+        tag = "v1.0.0"
+        name = "space Ю.txt"
+        self.select_tracked_archive(extra=(name,))
+        workflow.git(self.root, "update-index", "--chmod=+x", name)
+        self.git("commit", "--quiet", "-m", "Executable fixture")
+        self.git("tag", "-f", tag)
+        ref = workflow.source(self.root, tag)
+        workflow.archive(self.root, tag, ref)
+        archive = workflow.release_archive(self.root, tag, ref=ref)
+        contents = workflow.create_release_zip(archive)
+        self.assertEqual(contents, workflow.create_release_zip(archive))
+        workflow.verify_release_zip(archive, contents)
+        with zipfile.ZipFile(io.BytesIO(contents)) as package:
+            entry = package.getinfo(f"repo-templates-{tag}/{name}")
+            self.assertEqual(b"fixture\n", package.read(entry))
+            self.assertEqual(0o100775, entry.external_attr >> 16)
+            self.assertEqual((1980, 1, 1, 0, 0, 0), entry.date_time)
+        output = io.BytesIO()
+        with (
+            zipfile.ZipFile(io.BytesIO(contents)) as source,
+            zipfile.ZipFile(output, "w") as changed,
+        ):
+            for entry in source.infolist():
+                changed.writestr(
+                    entry, b"changed" if entry.filename.endswith(name) else source.read(entry)
+                )
+        with self.assertRaisesRegex(ValueError, "ZIP contents differ"):
+            workflow.verify_release_zip(archive, output.getvalue())
 
     def test_tracked_release_rejects_secret_files_and_export_omissions(self):
         ref = self.select_tracked_archive(extra=("fixture.UlF",))
@@ -367,7 +498,6 @@ class ReleaseConfigurationTests(unittest.TestCase):
         for host, url in (
             ("github", "git@github.com:org/repo.git"),
             ("gitverse", "https://gitverse.ru/org/repo.git"),
-            ("gitflic", "https://gitflic.ru/project/org/repo.git"),
         ):
             self.assertEqual("org/repo", release_config.repository_name(url, host))
         for url in (
@@ -378,6 +508,54 @@ class ReleaseConfigurationTests(unittest.TestCase):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 release_config.repository_name(url, "github")
 
+    def test_ssh_remotes_are_read_through_canonical_https(self):
+        for host, url in (
+            ("github", "https://github.com/org/repo.git"),
+            ("gitverse", "https://gitverse.ru/org/repo.git"),
+        ):
+            with self.subTest(host=host):
+                name = release_config.repository_name(
+                    f"git@{release_config.HOSTS[host][0]}:org/repo.git", host
+                )
+                self.assertEqual(url, release_config.https_remote(host, name))
+
+    def test_public_git_uses_https_only_without_publication_credentials_or_user_rewrites(self):
+        root = Path("fixture")
+        address = "https://github.com/org/repo.git"
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "GITHUB_API_TOKEN": "fixture-secret",
+                    "GIT_CONFIG_COUNT": "1",
+                    "GIT_CONFIG_KEY_0": "url.ssh://fixture.insteadOf",
+                    "GIT_CONFIG_VALUE_0": "https://github.com/",
+                    "GIT_TRACE_CURL": "1",
+                },
+            ),
+            patch.object(release_config.subprocess, "run") as run,
+        ):
+            release_config.public_git(root, "ls-remote", address)
+        command = run.call_args.args[0]
+        env = run.call_args.kwargs["env"]
+        self.assertIn("http.followRedirects=false", command)
+        self.assertIn("credential.helper=", command)
+        self.assertIn("http.sslVerify=true", command)
+        self.assertEqual(["ls-remote", address], command[-2:])
+        self.assertEqual("https", env["GIT_ALLOW_PROTOCOL"])
+        self.assertEqual(os.devnull, env["GIT_CONFIG_GLOBAL"])
+        self.assertEqual("1", env["GIT_CONFIG_NOSYSTEM"])
+        self.assertEqual("0", env["GIT_TERMINAL_PROMPT"])
+        self.assertNotIn("fixture-secret", " ".join(command))
+        for key in (
+            "GITHUB_API_TOKEN",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_VALUE_0",
+            "GIT_TRACE_CURL",
+        ):
+            self.assertNotIn(key, env)
+
     def test_publication_credentials_file_and_environment(self):
         Path(".tmp").mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=".tmp") as directory:
@@ -387,12 +565,13 @@ class ReleaseConfigurationTests(unittest.TestCase):
                 'GITHUB_API_TOKEN="fixture-gh"\nGITVERSE_API_TOKEN=fixture-gv\n',
                 encoding="utf-8-sig",
             )
-            env = {"PUBLISH_ENV_FILE": str(file), "GITFLIC_API_TOKEN": "fixture-gf"}
+            env = {"PUBLISH_ENV_FILE": str(file), "GITVERSE_API_TOKEN": "environment-gv"}
             values = release_config.credentials(root, env)
             self.assertEqual("fixture-gh", values["GITHUB_API_TOKEN"])
-            self.assertEqual("fixture-gf", values["GITFLIC_API_TOKEN"])
+            self.assertEqual("environment-gv", values["GITVERSE_API_TOKEN"])
             self.assertEqual({}, release_config.without_publication_credentials({**env, **values}))
-            with self.assertRaisesRegex(ValueError, "GITFLIC_API_TOKEN"):
+            file.write_text("GITHUB_API_TOKEN=fixture-gh\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "GITVERSE_API_TOKEN"):
                 release_config.credentials(root, {"PUBLISH_ENV_FILE": str(file)})
 
     def test_publication_reads_only_its_keys_from_shared_root_dotenv(self):
@@ -410,7 +589,6 @@ class ReleaseConfigurationTests(unittest.TestCase):
                 {
                     "GITHUB_API_TOKEN": "environment-gh",
                     "GITVERSE_API_TOKEN": "fixture-gv",
-                    "GITFLIC_API_TOKEN": "fixture-gf",
                 },
                 values,
             )
@@ -424,6 +602,8 @@ class PublicationTests(unittest.TestCase):
         )
         self.archive = root / workflow.artifact_name(TAG)
         self.archive.write_bytes(b"fixture archive")
+        self.zip = root / workflow.zip_name(TAG)
+        self.zip.write_bytes(b"fixture zip")
         self.github_draft = {
             "id": 1,
             "tag_name": TAG,
@@ -441,10 +621,6 @@ class PublicationTests(unittest.TestCase):
                 "url": "https://api.gitverse.ru/public/api/attachments/4",
             }
         ]
-        self.gitflic_release = {"id": "release-1", "tagName": TAG, "attachmentFiles": None}
-        self.gitflic_assets = [{"uuid": "file-1", "name": self.archive.name}]
-        self.gitflic_collection = "/project/org/repo/release"
-        self.gitflic_page_url = f"{self.gitflic_collection}?page=0&size=30"
         self.api = self.enterContext(patch.object(publisher, "Api")).return_value
         self.api.request.return_value = self.archive.read_bytes()
         self.enterContext(
@@ -455,26 +631,14 @@ class PublicationTests(unittest.TestCase):
                     "GITHUB_API_TOKEN": "fixture",
                     "GITVERSE_REPOSITORY": "org/repo",
                     "GITVERSE_API_TOKEN": "fixture",
-                    "GITFLIC_REPOSITORY": "org/repo",
-                    "GITFLIC_API_TOKEN": "fixture",
                 },
             )
         )
 
-    def gitflic_page(self, records, *, number=0, total_pages=1):
-        return {
-            "_embedded": {"releaseTagModelList": records},
-            "page": {
-                "number": number,
-                "totalPages": total_pages,
-                "totalElements": len(records),
-            },
-        }
-
     def test_github_creates_a_draft_and_reads_back_the_single_archive(self):
         final = {**self.github_draft, "assets": self.github_assets}
         self.api.json.side_effect = [[], self.github_draft, final, {**final, "draft": False}]
-        publisher.publish("github", TAG, self.archive)
+        publisher.publish("github", TAG, (self.archive,))
         self.assertEqual(
             [
                 call("GET", RELEASE_PAGE),
@@ -513,7 +677,7 @@ class PublicationTests(unittest.TestCase):
         published = {**draft, "draft": False}
         self.api.json.side_effect = [[draft], draft, published, [published]]
         for _ in range(2):
-            publisher.publish("github", TAG, self.archive)
+            publisher.publish("github", TAG, (self.archive,))
         self.assertEqual(
             [call("GET", f"{RELEASES}/assets/3", accept="application/octet-stream")] * 3,
             self.api.request.call_args_list,
@@ -536,7 +700,7 @@ class PublicationTests(unittest.TestCase):
             with self.subTest(upload_url=upload_url):
                 self.api.json.return_value = [{**self.github_draft, "upload_url": upload_url}]
                 with self.assertRaisesRegex(ValueError, "Unexpected GitHub asset upload URL"):
-                    publisher.publish("github", TAG, self.archive)
+                    publisher.publish("github", TAG, (self.archive,))
         self.api.request.assert_not_called()
 
     def test_github_upload_conflict_is_reconciled_before_publication(self):
@@ -547,7 +711,7 @@ class PublicationTests(unittest.TestCase):
             self.archive.read_bytes(),
             self.archive.read_bytes(),
         ]
-        publisher.publish("github", TAG, self.archive)
+        publisher.publish("github", TAG, (self.archive,))
         self.assertEqual(
             ["POST", "GET", "GET"], [entry.args[0] for entry in self.api.request.call_args_list]
         )
@@ -568,7 +732,7 @@ class PublicationTests(unittest.TestCase):
             self.archive.read_bytes(),
             self.archive.read_bytes(),
         ]
-        publisher.publish("github", TAG, self.archive)
+        publisher.publish("github", TAG, (self.archive,))
         self.assertEqual(
             ["POST", "GET", "GET"], [entry.args[0] for entry in self.api.request.call_args_list]
         )
@@ -579,7 +743,7 @@ class PublicationTests(unittest.TestCase):
         draft = {**self.github_draft, "assets": [starter]}
         final = {**draft, "assets": self.github_assets}
         self.api.json.side_effect = [[draft], final, {**final, "draft": False}]
-        publisher.publish("github", TAG, self.archive)
+        publisher.publish("github", TAG, (self.archive,))
         self.assertEqual(call("DELETE", f"{RELEASES}/assets/9"), self.api.request.call_args_list[0])
         self.assertEqual(
             ["DELETE", "POST", "GET"], [entry.args[0] for entry in self.api.request.call_args_list]
@@ -590,7 +754,7 @@ class PublicationTests(unittest.TestCase):
         published = {**draft, "draft": False}
         self.api.json.side_effect = [draft, draft, published, published]
         for _ in range(2):
-            publisher.publish("gitverse", TAG, self.archive)
+            publisher.publish("gitverse", TAG, (self.archive,))
         self.api.upload.assert_not_called()
         self.assertEqual(1, sum(call.args[0] == "PATCH" for call in self.api.json.call_args_list))
         self.assertEqual(
@@ -615,7 +779,7 @@ class PublicationTests(unittest.TestCase):
             },
         )
         self.api.json.side_effect = [missing, self.gitverse_draft, final, {**final, "draft": False}]
-        publisher.publish("gitverse", TAG, self.archive)
+        publisher.publish("gitverse", TAG, (self.archive,))
         self.assertEqual(
             [
                 call("GET", GITVERSE_RELEASE_BY_TAG),
@@ -639,7 +803,7 @@ class PublicationTests(unittest.TestCase):
         conflict = publisher.ApiError("POST", RELEASES, 409, "CONFLICT")
         published = {**self.gitverse_draft, "draft": False, "assets": self.gitverse_assets}
         self.api.json.side_effect = [missing, conflict, published]
-        publisher.publish("gitverse", TAG, self.archive)
+        publisher.publish("gitverse", TAG, (self.archive,))
         self.assertEqual(
             [
                 ("GET", GITVERSE_RELEASE_BY_TAG),
@@ -651,13 +815,13 @@ class PublicationTests(unittest.TestCase):
         self.api.upload.assert_not_called()
         self.api.json.side_effect = [missing, conflict, {**published, "tag_name": "v2.0.0"}]
         with self.assertRaisesRegex(ValueError, "Unexpected GitVerse release"):
-            publisher.publish("gitverse", TAG, self.archive)
+            publisher.publish("gitverse", TAG, (self.archive,))
 
     def test_gitverse_repo_not_found_stops_lookup_and_reports_create_errors(self):
         not_found = publisher.ApiError("GET", GITVERSE_RELEASE_BY_TAG, 404, "REPO_NOT_FOUND")
         self.api.json.side_effect = not_found
         with self.assertRaisesRegex(ValueError, "GET .*HTTP 404, REPO_NOT_FOUND"):
-            publisher.publish("gitverse", TAG, self.archive)
+            publisher.publish("gitverse", TAG, (self.archive,))
         self.api.json.assert_called_once_with("GET", GITVERSE_RELEASE_BY_TAG)
 
         self.api.json.side_effect = [
@@ -665,130 +829,109 @@ class PublicationTests(unittest.TestCase):
             publisher.ApiError("POST", RELEASES, 404, "REPO_NOT_FOUND"),
         ]
         with self.assertRaisesRegex(ValueError, "POST .*HTTP 404, REPO_NOT_FOUND"):
-            publisher.publish("gitverse", TAG, self.archive)
+            publisher.publish("gitverse", TAG, (self.archive,))
         self.api.upload.assert_not_called()
 
     def test_removed_hosts_are_rejected_before_contacting_a_release_host(self):
-        for operation, args in (
-            (publisher.preflight, ("gitlab", TAG)),
-            (publisher.publish, ("gitlab", TAG, self.archive)),
-            (publisher.verify_published, ("gitlab", TAG, self.archive)),
-        ):
-            with self.assertRaisesRegex(ValueError, "Unsupported release host"):
-                operation(*args)
+        for host in ("gitlab", "gitflic"):
+            for operation, args in (
+                (publisher.preflight, (host, TAG)),
+                (publisher.publish, (host, TAG, (self.archive,))),
+                (publisher.verify_published, (host, TAG, self.archive)),
+            ):
+                with (
+                    self.subTest(host=host, operation=operation),
+                    self.assertRaisesRegex(ValueError, "Unsupported release host"),
+                ):
+                    operation(*args)
         publisher.Api.assert_not_called()
 
     def test_conflicting_archives_fail_before_upload(self):
         self.api.json.return_value = [{**self.github_draft, "assets": self.github_assets}]
         self.api.request.return_value = b"another archive"
         with self.assertRaisesRegex(ValueError, "Conflicting release asset"):
-            publisher.publish("github", TAG, self.archive)
+            publisher.publish("github", TAG, (self.archive,))
         self.api.request.assert_called_once_with(
             "GET", f"{RELEASES}/assets/3", accept="application/octet-stream"
         )
         self.api.json.assert_called_once_with("GET", RELEASE_PAGE)
 
-    def test_existing_published_release_needs_its_archive(self):
-        self.api.json.return_value = {**self.gitverse_draft, "draft": False}
-        with self.assertRaisesRegex(ValueError, "Missing release archive"):
-            publisher.publish("gitverse", TAG, self.archive)
+    def test_immutable_published_release_refuses_missing_archive(self):
+        self.api.json.return_value = [{**self.github_draft, "draft": False, "immutable": True}]
+        with self.assertRaisesRegex(ValueError, "immutable release"):
+            publisher.publish("github", TAG, (self.archive, self.zip))
         self.api.request.assert_not_called()
         self.api.upload.assert_not_called()
 
-    def test_gitflic_creates_release_and_uploads_only_the_prepared_archive(self):
-        final = {**self.gitflic_release, "attachmentFiles": self.gitflic_assets}
-        self.api.json.side_effect = [
-            {"page": {"number": 0, "totalPages": 0, "totalElements": 0}},
-            self.gitflic_release,
-            final,
-            self.gitflic_page([final]),
+    def test_github_adds_only_missing_zip_to_existing_release(self):
+        published = {**self.github_draft, "draft": False, "assets": self.github_assets}
+        final = {**published, "assets": [*self.github_assets, {"id": 5, "name": self.zip.name}]}
+        self.api.json.side_effect = [[published], final, [final]]
+        self.api.request.side_effect = [
+            self.archive.read_bytes(),
+            b"uploaded",
+            self.archive.read_bytes(),
+            self.zip.read_bytes(),
+            self.archive.read_bytes(),
+            self.zip.read_bytes(),
         ]
+        for _ in range(2):
+            publisher.publish("github", TAG, (self.archive, self.zip))
+        uploads = [entry for entry in self.api.request.call_args_list if entry.args[0] == "POST"]
+        self.assertEqual(1, len(uploads))
+        self.assertEqual(self.zip.read_bytes(), uploads[0].kwargs["data"])
+        self.assertTrue(all(entry.args[0] == "GET" for entry in self.api.json.call_args_list))
 
-        publisher.publish("gitflic", TAG, self.archive)
-        publisher.verify_published("gitflic", TAG, self.archive)
-
-        path = f"{self.gitflic_collection}/release-1"
-        self.assertEqual(
-            [
-                call("GET", self.gitflic_page_url),
-                call(
-                    "POST",
-                    self.gitflic_collection,
-                    {
-                        "title": TAG,
-                        "description": f"Catalog release {TAG}.",
-                        "tagName": TAG,
-                        "preRelease": True,
-                        "attachProjectArchive": False,
-                    },
-                ),
-                call("GET", path),
-                call("GET", self.gitflic_page_url),
-            ],
-            self.api.json.call_args_list,
-        )
+    def test_gitverse_adds_only_missing_zip_to_existing_release(self):
+        published = {**self.gitverse_draft, "draft": False, "assets": self.gitverse_assets}
+        final = {**published, "assets": [*self.gitverse_assets, {"id": 5, "name": self.zip.name}]}
+        self.api.json.side_effect = [published, final, final]
+        self.api.request.side_effect = [
+            self.archive.read_bytes(),
+            self.archive.read_bytes(),
+            self.zip.read_bytes(),
+            self.archive.read_bytes(),
+            self.zip.read_bytes(),
+        ]
+        for _ in range(2):
+            publisher.publish("gitverse", TAG, (self.archive, self.zip))
         self.api.upload.assert_called_once_with(
-            f"{path}/file", "files", self.archive, name=self.archive.name
+            f"{RELEASES}/2/assets?name={self.zip.name}", "attachment", self.zip, name=self.zip.name
         )
+        self.assertTrue(all(entry.args[0] == "GET" for entry in self.api.json.call_args_list))
+
+    def test_github_verifies_both_archives_before_publishing_new_draft(self):
+        final = {
+            **self.github_draft,
+            "assets": [*self.github_assets, {"id": 5, "name": self.zip.name}],
+        }
+        self.api.json.side_effect = [[], self.github_draft, final, {**final, "draft": False}]
+        self.api.request.side_effect = [
+            b"uploaded",
+            b"uploaded",
+            self.archive.read_bytes(),
+            self.zip.read_bytes(),
+        ]
+        publisher.publish("github", TAG, (self.archive, self.zip))
         self.assertEqual(
-            [call("GET", f"{path}/file/file-1", accept="application/octet-stream")] * 2,
-            self.api.request.call_args_list,
+            ["POST", "POST", "GET", "GET"],
+            [entry.args[0] for entry in self.api.request.call_args_list],
         )
+        self.assertEqual(call("PATCH", f"{RELEASES}/1", {"draft": False}), self.api.json.call_args)
 
-    def test_gitflic_finds_existing_release_on_later_pages_and_resumes_upload(self):
-        final = {**self.gitflic_release, "attachmentFiles": self.gitflic_assets}
-        first_page = self.gitflic_page([{"tagName": "v9.0.0"}], total_pages=2)
-        second_page = self.gitflic_page([self.gitflic_release], number=1, total_pages=2)
-        self.api.json.side_effect = [
-            first_page,
-            second_page,
-            final,
-            first_page,
-            self.gitflic_page([final], number=1, total_pages=2),
-        ]
-        publisher.publish("gitflic", TAG, self.archive)
-        publisher.publish("gitflic", TAG, self.archive)
-        self.api.upload.assert_called_once()
-        self.assertTrue(
-            all(operation.args[0] == "GET" for operation in self.api.json.call_args_list)
+    def test_conflicting_existing_zip_stops_before_upload(self):
+        published = {
+            **self.github_draft,
+            "draft": False,
+            "assets": [{"id": 5, "name": self.zip.name}],
+        }
+        self.api.json.return_value = [published]
+        self.api.request.return_value = b"different bytes"
+        with self.assertRaisesRegex(ValueError, "Conflicting release asset"):
+            publisher.publish("github", TAG, (self.archive, self.zip))
+        self.api.request.assert_called_once_with(
+            "GET", f"{RELEASES}/assets/5", accept="application/octet-stream"
         )
-        self.assertEqual(2, self.api.request.call_count)
-
-    def test_gitflic_recovers_from_ambiguous_create_and_upload(self):
-        final = {**self.gitflic_release, "attachmentFiles": self.gitflic_assets}
-        self.api.json.side_effect = [
-            self.gitflic_page([]),
-            publisher.ApiError("POST", self.gitflic_collection, 409),
-            self.gitflic_page([self.gitflic_release]),
-            final,
-        ]
-        self.api.upload.side_effect = IncompleteRead(b"partial fixture response")
-        publisher.publish("gitflic", TAG, self.archive)
-        self.assertEqual(1, sum(entry.args[0] == "POST" for entry in self.api.json.call_args_list))
-        self.api.upload.assert_called_once()
-        self.api.request.assert_called_once()
-
-    def test_gitflic_existing_different_or_duplicate_archive_is_a_conflict(self):
-        for assets in (self.gitflic_assets, self.gitflic_assets * 2):
-            with (
-                self.subTest(assets=assets),
-                self.assertRaisesRegex(ValueError, "Conflicting release asset"),
-            ):
-                self.api.json.return_value = self.gitflic_page(
-                    [{**self.gitflic_release, "attachmentFiles": assets}]
-                )
-                self.api.request.return_value = b"different bytes"
-                publisher.publish("gitflic", TAG, self.archive)
-        self.api.upload.assert_not_called()
-
-    def test_gitflic_duplicate_exact_tag_is_a_conflict(self):
-        self.api.json.side_effect = [
-            self.gitflic_page([self.gitflic_release], total_pages=2),
-            self.gitflic_page([self.gitflic_release], number=1, total_pages=2),
-        ]
-        with self.assertRaisesRegex(ValueError, "Multiple releases use"):
-            publisher.publish("gitflic", TAG, self.archive)
-        self.api.upload.assert_not_called()
 
 
 class ReleaseHttpTests(unittest.TestCase):
@@ -801,8 +944,6 @@ class ReleaseHttpTests(unittest.TestCase):
                     "GITHUB_API_TOKEN": "fixture-token",
                     "GITVERSE_REPOSITORY": "org/repo",
                     "GITVERSE_API_TOKEN": "fixture-token",
-                    "GITFLIC_REPOSITORY": "org/repo",
-                    "GITFLIC_API_TOKEN": "fixture-token",
                 },
                 clear=True,
             )
@@ -848,15 +989,6 @@ class ReleaseHttpTests(unittest.TestCase):
                 {"name": file.name, "id": 3, "url": f"https://api.gitverse.ru{gitverse_path}"}
             ],
         }
-        gitflic_release = {
-            "id": "release-1",
-            "tagName": TAG,
-            "attachmentFiles": [{"uuid": "file-1", "name": file.name}],
-        }
-        gitflic_page = {
-            "_embedded": {"releaseTagModelList": [gitflic_release]},
-            "page": {"number": 0, "totalPages": 1, "totalElements": 1},
-        }
         for host, metadata, url, accept in (
             (
                 "github",
@@ -869,12 +1001,6 @@ class ReleaseHttpTests(unittest.TestCase):
                 release,
                 f"https://api.gitverse.ru{gitverse_path}",
                 "application/vnd.gitverse.object+json;version=1",
-            ),
-            (
-                "gitflic",
-                gitflic_page,
-                "https://api.gitflic.ru/project/org/repo/release/release-1/file/file-1",
-                "application/octet-stream",
             ),
         ):
             with self.subTest(host=host):
@@ -889,8 +1015,7 @@ class ReleaseHttpTests(unittest.TestCase):
                 download = requests[-1]
                 self.assertEqual(url, download.full_url)
                 self.assertEqual(accept, download.get_header("Accept"))
-                scheme = "token" if host == "gitflic" else "Bearer"
-                self.assertEqual(f"{scheme} fixture-token", download.get_header("Authorization"))
+                self.assertEqual("Bearer fixture-token", download.get_header("Authorization"))
 
                 self.opener.open.side_effect = [
                     io.BytesIO(json.dumps(metadata).encode()),
@@ -969,60 +1094,40 @@ class ReleaseHttpTests(unittest.TestCase):
                 self.assertEqual(url, requests[-1].full_url)
                 self.assertTrue(all(request.get_method() == "GET" for request in requests))
 
-    def test_github_and_gitflic_preflight_only_read_repository_and_release_list(self):
-        for host, base, paths, response, scheme in (
-            (
-                "github",
-                "https://api.github.com",
-                [REPOSITORY, RELEASE_PAGE],
-                [],
-                "Bearer",
-            ),
-            (
-                "gitflic",
-                "https://api.gitflic.ru",
-                ["/project/org/repo", "/project/org/repo/release?page=0&size=30"],
-                {"page": {"number": 0, "totalPages": 0, "totalElements": 0}},
-                "token",
-            ),
-        ):
-            with self.subTest(host=host):
-                self.opener.open.reset_mock()
-                self.opener.open.side_effect = [
-                    io.BytesIO(b"{}"),
-                    io.BytesIO(json.dumps(response).encode()),
-                ]
-                publisher.preflight(host, TAG)
-                requests = [operation.args[0] for operation in self.opener.open.call_args_list]
-                self.assertEqual(
-                    [f"{base}{path}" for path in paths], [r.full_url for r in requests]
-                )
-                for request in requests:
-                    self.assertEqual("GET", request.get_method())
-                    self.assertEqual(f"{scheme} fixture-token", request.get_header("Authorization"))
+    def test_github_preflight_only_reads_repository_and_release_list(self):
+        self.opener.open.side_effect = [io.BytesIO(b"{}"), io.BytesIO(b"[]")]
+        publisher.preflight("github", TAG)
+        requests = [operation.args[0] for operation in self.opener.open.call_args_list]
+        self.assertEqual(
+            [f"https://api.github.com{path}" for path in (REPOSITORY, RELEASE_PAGE)],
+            [request.full_url for request in requests],
+        )
+        for request in requests:
+            self.assertEqual("GET", request.get_method())
+            self.assertEqual("Bearer fixture-token", request.get_header("Authorization"))
 
-    def test_gitflic_upload_sends_the_documented_multipart_field(self):
+    def test_gitverse_upload_sends_the_documented_multipart_field(self):
         Path(".tmp").mkdir(exist_ok=True)
         root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=".tmp")))
         file = root / workflow.artifact_name(TAG)
         file.write_bytes(b"fixture archive")
-        api, repository = publisher.release_api("gitflic")
+        api, repository = publisher.release_api("gitverse")
         self.opener.open.return_value = io.BytesIO(b"{}")
-        api.upload(f"{repository}/release/release-1/file", "files", file)
+        publisher.upload_asset(api, False, f"{repository}/releases/2/assets", file.name, file)
         request = self.opener.open.call_args.args[0]
         self.assertEqual("POST", request.get_method())
-        self.assertEqual("token fixture-token", request.get_header("Authorization"))
+        self.assertEqual("Bearer fixture-token", request.get_header("Authorization"))
         boundary = request.get_header("Content-type").split("boundary=", 1)[1]
-        self.assertIn(f'name="files"; filename="{file.name}"'.encode(), request.data)
+        self.assertIn(f'name="attachment"; filename="{file.name}"'.encode(), request.data)
         self.assertTrue(request.data.endswith(f"\r\n--{boundary}--\r\n".encode()))
         self.assertIn(file.read_bytes(), request.data)
 
     def test_invalid_token_does_not_reach_transport_or_appear_in_error(self):
         with (
-            patch.dict(os.environ, {"GITFLIC_API_TOKEN": "fixture\nsecret"}),
+            patch.dict(os.environ, {"GITVERSE_API_TOKEN": "fixture\nsecret"}),
             self.assertRaisesRegex(ValueError, "credential contains invalid characters") as failure,
         ):
-            publisher.preflight("gitflic", TAG)
+            publisher.preflight("gitverse", TAG)
         self.opener.open.assert_not_called()
         self.assertNotIn("fixture", str(failure.exception))
 

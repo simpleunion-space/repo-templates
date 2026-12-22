@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import zipfile
 from contextlib import contextmanager
 from http.client import IncompleteRead
 from pathlib import Path
@@ -25,19 +26,21 @@ from tools.scripts.ci_checks import local_release_checks
 from tools.scripts.release_config import (
     HOSTS,
     credentials,
-    remote_url,
+    https_remote,
+    public_git,
     repository_for_remote,
     unity_env_file,
     without_publication_credentials,
 )
-from tools.scripts.release_pages import publish_site, read_site, validate_site
+from tools.scripts.release_pages import read_site, validate_site
 from tools.scripts.release_publish import (
     RELEASE_HOSTS,
+    ApiError,
     preflight,
     publish,
     verify_published,
 )
-from tools.scripts.template_paths import checked_path, is_link, local_path, portable_path
+from tools.scripts.template_paths import checked_path, portable_path
 
 ASSET_DIRECTORY = Path("release-assets")
 ARCHIVE_FORMAT_FILE = "tools/docker/release-archive.version"
@@ -71,6 +74,14 @@ def source(root, tag):
 
 def artifact_name(tag):
     return f"repo-templates-{tag.replace('+', '_')}.tar.gz"
+
+
+def zip_name(tag):
+    return artifact_name(tag).removesuffix(".tar.gz") + ".zip"
+
+
+def archive_names(tag):
+    return artifact_name(tag), zip_name(tag)
 
 
 def archive_format(root, ref):
@@ -258,6 +269,62 @@ def verify_prepared_archive(root, tag, ref, payload):
             raise ValueError(f"Prepared release contents differ from {tag} in the selected source")
 
 
+def tar_tree(payload):
+    """Read the portable tree, including directories and UNIX permission bits."""
+    archive_root = payload.name.removesuffix(".tar.gz")
+    with tarfile.open(payload) as package:
+        files = archive_files(package, archive_root)
+        tree = {
+            f"{archive_root}/{name}": (
+                stat.S_IFREG | member.mode,
+                archive_entry(package, files, name),
+            )
+            for name, member in files.items()
+        }
+        for member in package.getmembers():
+            if member.isdir():
+                tree[member.name] = (stat.S_IFDIR | member.mode, b"")
+    return tree
+
+
+def create_release_zip(payload):
+    """Create a deterministic ZIP from the verified TAR.GZ tree."""
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as package:
+        for name, (mode, contents) in sorted(tar_tree(payload).items()):
+            directory = stat.S_ISDIR(mode)
+            info = zipfile.ZipInfo(name + "/" if directory else name, (1980, 1, 1, 0, 0, 0))
+            info.create_system = 3
+            info.external_attr = (mode << 16) | (0x10 if directory else 0)
+            package.writestr(info, contents, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+    return output.getvalue()
+
+
+def verify_release_zip(payload, contents):
+    """Check every ZIP entry against the verified TAR.GZ, without extracting files."""
+    archive_root = payload.name.removesuffix(".tar.gz")
+    tree = {}
+    seen = set()
+    with zipfile.ZipFile(io.BytesIO(contents)) as package:
+        for member in package.infolist():
+            name = member.filename.removesuffix("/")
+            path = portable_path(name, allow_tokens=True)
+            directory = member.is_dir()
+            mode = member.external_attr >> 16
+            if (
+                path.parts[0] != archive_root
+                or name.casefold() in seen
+                or member.create_system != 3
+                or (directory and (not stat.S_ISDIR(mode) or member.file_size != 0))
+                or (not directory and not stat.S_ISREG(mode))
+            ):
+                raise ValueError(f"Invalid entry in the public ZIP archive: {name}")
+            seen.add(name.casefold())
+            tree[name] = (mode, package.read(member))
+    if tree != tar_tree(payload):
+        raise ValueError("Prepared ZIP contents differ from the TAR.GZ archive")
+
+
 def publication_run(root):
     run_id = uuid4().hex[:12]
     work = checked_path(root, (".tmp", "publication", run_id))
@@ -278,21 +345,16 @@ def publication_lock(root):
     return lock_build(folder / "publication.lock")
 
 
-def read_tree(root):
-    """Read only regular, portable files from a prepared artifact tree."""
-    if not root.is_dir() or is_link(root.lstat()):
-        raise ValueError(f"Missing or redirected preparation directory: {root}")
+def read_release_files(root, tag):
+    """Read the archives and preparation record, allowing an older TAR.GZ-only bundle."""
     files = {}
-    for path in sorted(root.rglob("*")):
-        relative = portable_path(path.relative_to(root).as_posix())
-        info = path.lstat()
-        if is_link(info) or local_path(relative):
-            raise ValueError(f"Invalid prepared artifact: {relative}")
-        if stat.S_ISDIR(info.st_mode):
+    for name in (PREPARATION, *archive_names(tag)):
+        path = checked_path(root, (name,))
+        if name == zip_name(tag) and not path.exists():
             continue
-        if not stat.S_ISREG(info.st_mode):
-            raise ValueError(f"Invalid prepared file: {relative}")
-        files[relative.as_posix()] = path.read_bytes()
+        if not path.exists() or not stat.S_ISREG(path.lstat().st_mode):
+            raise ValueError(f"Missing or invalid prepared file: {name}")
+        files[name] = path.read_bytes()
     return files
 
 
@@ -331,8 +393,27 @@ def copy_evidence(checkout, report):
         )
 
 
+def save_prepared_materials(root, tag, work, report, files, rows):
+    files[PREPARATION] = (json.dumps({"tag": tag, "run": work.name}, indent=2) + "\n").encode(
+        "utf-8"
+    )
+    reference = work / "prepared"
+    reference.mkdir()
+    write_tree(reference, files)
+    destination = output_path(root, tag)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    write_report(
+        report, "Prepare release", tag, "PASS", [*rows, ("Save reviewed materials", "PASS")], work
+    )
+    with staged_build(destination) as staging:
+        write_tree(staging, files)
+    print(f"Review prepared release: {destination}")
+
+
 def prepare(root, environment):
     """Build from the committed version before its owner creates the tag."""
+    if tag := environment.get("RELEASE_TAG"):
+        return prepare_existing(root, tag)
     if git(root, "status", "--porcelain", "--untracked-files=normal").strip():
         raise ValueError("Commit the catalog changes before preparing a release")
     tag = "v" + version(git(root, "show", "HEAD:VERSION").decode().strip())
@@ -353,30 +434,22 @@ def prepare(root, environment):
         env["TEMPLATE_SITE_BASEURL"] = "/repo-templates"
         local_release_checks(checkout, env)
         rows.append((stage, "PASS"))
-        stage = "Prepare reviewed archive and site"
+        stage = "Prepare reviewed archives and site"
         archive(checkout, tag, "HEAD")
         payload = release_archive(checkout, tag, ref="HEAD")
+        zip_data = create_release_zip(payload)
+        verify_release_zip(payload, zip_data)
         site = read_site(checkout / "builds/site/release")
         validate_site(site, release_version(tag))
         files = {f"site/{name}": contents for name, contents in site.items()}
         files[payload.name] = payload.read_bytes()
-        files[PREPARATION] = (json.dumps({"tag": tag, "run": work.name}, indent=2) + "\n").encode(
-            "utf-8"
-        )
-        reference = work / "prepared"
-        reference.mkdir()
-        write_tree(reference, files)
-        destination = output_path(root, tag)
-        destination.parent.mkdir(parents=True, exist_ok=True)
+        files[zip_name(tag)] = zip_data
         # A failed or interrupted preparation must not replace the previous successful release.
         rows.append((stage, "PASS"))
         stage = "Save reviewed materials"
         copy_evidence(checkout, report)
-        write_report(report, "Prepare release", tag, "PASS", [*rows, (stage, "PASS")], work)
-        with staged_build(destination) as staging:
-            write_tree(staging, files)
+        save_prepared_materials(root, tag, work, report, files, rows)
         status = "PASS"
-        print(f"Review prepared release: {destination}")
     finally:
         if status != "PASS":
             rows.append((stage, "FAIL"))
@@ -385,8 +458,45 @@ def prepare(root, environment):
     return tag
 
 
+def prepare_existing(root, tag):
+    """Add the ZIP to an already reviewed tagged release without rebuilding its source."""
+    release_version(tag)
+    _, work, report = publication_run(root)
+    rows = []
+    status = "FAIL"
+    stage = "Validate existing preparation and tag"
+    try:
+        files = reviewed_materials(root, tag)
+        previous = json.loads(files[PREPARATION])["run"]
+        payload = work / artifact_name(tag)
+        payload.write_bytes(files[payload.name])
+        verify_prepared_archive(root, tag, source(root, tag), payload)
+        rows.append((f"{stage} (preparation {previous})", "PASS"))
+
+        stage = "Verify or prepare ZIP archive"
+        name = zip_name(tag)
+        if name in files:
+            verify_release_zip(payload, files[name])
+            rows.append((stage, "PASS (already prepared)"))
+            write_report(report, "Prepare release", tag, "PASS", rows, work)
+        else:
+            files[name] = create_release_zip(payload)
+            verify_release_zip(payload, files[name])
+            rows.append((stage, "PASS"))
+            stage = "Save reviewed materials"
+            site = checked_path(output_path(root, tag), ("site",))
+            if site.exists():
+                files.update({f"site/{name}": data for name, data in read_site(site).items()})
+            save_prepared_materials(root, tag, work, report, files, rows)
+        status = "PASS"
+    finally:
+        if status != "PASS":
+            write_report(report, "Prepare release", tag, status, [*rows, (stage, "FAIL")], work)
+    return tag
+
+
 def reviewed_materials(root, tag):
-    files = read_tree(output_path(root, tag))
+    files = read_release_files(output_path(root, tag), tag)
     try:
         receipt = json.loads(files[PREPARATION])
         run = receipt["run"]
@@ -401,22 +511,26 @@ def reviewed_materials(root, tag):
         or "Status: **PASS**" not in evidence.read_text(encoding="utf-8").splitlines()
     ):
         raise ValueError("The release must have a successful local preparation report")
-    if files != read_tree(reference):
+    if files != read_release_files(reference, tag):
         raise ValueError("Prepared materials changed after local preparation; prepare again")
     return files
 
 
-def verify_remote_tag(root, host, tag, repository, payload):
-    """Fetch only the named remote version to a disposable Git repository."""
+def verify_remote_tag(host, repository, tag, checkout, payload):
+    """Fetch only the named remote version over public HTTPS."""
+    release_version(tag)
     ref = f"refs/tags/{tag}"
-    try:
-        git(repository, "fetch", "--quiet", "--no-tags", "--depth=1", remote_url(root, host), ref)
-    except subprocess.CalledProcessError as error:
-        raise ValueError(
-            f"Could not fetch release tag {tag} from {host}; push it before publication"
-        ) from error
-    verify_version(repository, tag, "FETCH_HEAD")
-    verify_prepared_archive(repository, tag, "FETCH_HEAD", payload)
+    address = https_remote(host, repository)
+    result = public_git(checkout, "ls-remote", "--exit-code", "--refs", address, ref)
+    if result.returncode == 2:
+        raise ValueError(f"Release tag {tag} is missing on {host}; push it before publication")
+    if result.returncode:
+        raise ValueError(f"Could not read release tag {tag} from {host} over HTTPS")
+    result = public_git(checkout, "fetch", "--quiet", "--no-tags", "--depth=1", address, ref)
+    if result.returncode:
+        raise ValueError(f"Could not fetch release tag {tag} from {host} over HTTPS")
+    verify_version(checkout, tag, "FETCH_HEAD")
+    verify_prepared_archive(checkout, tag, "FETCH_HEAD", payload)
 
 
 @contextmanager
@@ -439,25 +553,31 @@ def publish_prepared(root, tag, environment):
     rows = []
     stage = "Validate reviewed release"
     status = "FAIL"
+    failure = "FAIL"
     try:
         ref = source(root, tag)
         files = reviewed_materials(root, tag)
+        if zip_name(tag) not in files:
+            raise ValueError(
+                f"Prepare both archives first: make -f make/Makefile release-prepare TAG={tag}"
+            )
         materials = work / "materials"
         materials.mkdir()
         write_tree(materials, files)
         payload = materials / artifact_name(tag)
         verify_prepared_archive(root, tag, ref, payload)
-        validate_site(read_site(materials / "site"), release_version(tag))
+        verify_release_zip(payload, files[zip_name(tag)])
+        payloads = tuple(materials / name for name in archive_names(tag))
         rows.append((stage, "PASS"))
 
         stage = "Check publication destinations, credentials and remote tags"
         tokens = credentials(root, environment)
         remote = work / "remote"
         remote.mkdir()
-        git(remote, "init", "--quiet")
+        git(remote, "init", "--quiet", "--template=")
         repositories = {host: repository_for_remote(root, host) for host in RELEASE_HOSTS}
-        for host in RELEASE_HOSTS:
-            verify_remote_tag(root, host, tag, remote, payload)
+        for host, repository in repositories.items():
+            verify_remote_tag(host, repository, tag, remote, payload)
         values = {**tokens, **{HOSTS[host][2]: repo for host, repo in repositories.items()}}
         with api_environment(values):
             for host in RELEASE_HOSTS:
@@ -465,32 +585,20 @@ def publish_prepared(root, tag, environment):
             rows.append((stage, "PASS"))
             for host in RELEASE_HOSTS:
                 stage = f"Publish release on {host}"
-                publish(host, tag, payload)
+                publish(host, tag, payloads)
                 rows.append((stage, "PASS"))
             for host in RELEASE_HOSTS:
-                stage = f"Verify published archive on {host}"
-                verify_published(host, tag, payload)
-                rows.append((stage, "PASS"))
-        page_failures = []
-        for host in ("github", "gitverse"):
-            stage = f"Publish and verify Pages on {host}"
-            try:
-                publish_site(root, host, materials / "site", release_version(tag))
-            except (OSError, ValueError, subprocess.SubprocessError) as error:
-                print(f"{stage}: {error}", file=sys.stderr)
-                rows.append((stage, "FAIL"))
-                page_failures.append(host)
-            else:
-                rows.append((stage, "PASS"))
-        if page_failures:
-            stage = "Verify all Pages deployments"
-            raise ValueError(
-                f"Pages publication incomplete: {', '.join(page_failures)}. Retry publication."
-            )
+                for file in payloads:
+                    stage = f"Verify {file.name} on {host}"
+                    method = verify_published(host, tag, file)
+                    rows.append((stage, f"PASS ({method})"))
         status = "PASS"
+    except ApiError as error:
+        failure = f"FAIL ({error})"
+        raise
     finally:
         if status != "PASS":
-            rows.append((stage, "FAIL"))
+            rows.append((stage, failure))
         write_report(report, "Publish release", tag, status, rows, work)
 
 
@@ -514,6 +622,7 @@ def main():
         KeyError,
         subprocess.CalledProcessError,
         tarfile.TarError,
+        zipfile.BadZipFile,
     ) as error:
         sys.exit(str(error))
 
