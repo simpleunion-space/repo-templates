@@ -17,7 +17,8 @@ from uuid import uuid4
 from tools.build_catalog import catalog_paths, validate_catalog
 from tools.generators.named import filesystem_path
 from tools.scripts.release_config import unity_env_file, without_publication_credentials
-from tools.scripts.run_compose import compose_status
+from tools.scripts.run_compose import command_timeout, compose_status, run_command
+from tools.scripts.template_paths import checked_path
 
 CHECK_ENV_EXCLUDED = {
     "UNITY_SERVICE_ACCOUNT_ID",
@@ -84,15 +85,16 @@ def checks_environment(env):
 
 
 def write_stage_report(root, stage, service, status, reason):
-    output = root / "reports" / "ci" / uuid4().hex
     try:
+        output = checked_path(root, ("reports", "ci", uuid4().hex))
         output.mkdir(parents=True)
         (output / "report.md").write_text(
             f"# {stage}\n\nService: {service}\n\nStatus: **{status}**\n\nReason: {reason}\n",
             encoding="utf-8",
         )
-    except OSError as error:
+    except (OSError, ValueError) as error:
         print(f"Could not write the {status} CI report for {stage}: {error}", file=sys.stderr)
+        raise
 
 
 @contextmanager
@@ -103,6 +105,9 @@ def reported_stage(root, stage, service):
         yield
     except subprocess.CalledProcessError as error:
         reason = f"The command exited with code {error.returncode}."
+        raise
+    except subprocess.TimeoutExpired as error:
+        reason = f"The command exceeded its {error.timeout:g}-second timeout."
         raise
     except OSError:
         reason = "A command, file, or remote service was unavailable."
@@ -119,12 +124,50 @@ def reported_stage(root, stage, service):
         status = "PASS"
         reason = "The stage completed."
     finally:
-        write_stage_report(root, stage, service, status, reason)
+        try:
+            write_stage_report(root, stage, service, status, reason)
+        except (OSError, ValueError):
+            if status == "PASS":
+                raise
 
 
-def command(root, cwd, stage, service, *args, env=None):
+def task_reports(project, task):
+    return set((project / "reports" / task).glob("*/report.md"))
+
+
+def task_report(project, task, process_code, previous=()):
+    """Return one new, internally consistent PASS or SKIP task report."""
+    reports = task_reports(project, task) - set(previous)
+    if len(reports) != 1:
+        raise ValueError(f"{task}: expected exactly one new Markdown report, found {len(reports)}.")
+    (report,) = reports
+    lines = report.read_text(encoding="utf-8").splitlines()
+    statuses = [line for line in lines if line.startswith("Status: ")]
+    codes = [line for line in lines if line.startswith("Exit code: ")]
+    if len(statuses) != 1 or len(codes) != 1:
+        raise ValueError(f"{task}: missing or conflicting report status or exit code.")
+    valid = {
+        ("Status: **PASS**", "Exit code: 0", 0): ("PASS", 0),
+        ("Status: **SKIP**", "Exit code: 0", 0): ("SKIP", 0),
+        ("Status: **SKIP**", "Exit code: 2", 2): ("SKIP", 2),
+    }
+    outcome = valid.get((statuses[0], codes[0], process_code))
+    if outcome is None:
+        raise ValueError(f"{task}: report does not describe a successful or inapplicable task.")
+    return outcome
+
+
+def command(root, cwd, stage, service, *args, env=None, required_report=None):
     with reported_stage(root, stage, service):
-        subprocess.run(args, cwd=cwd, env=env, check=True)
+        env = checks_environment(os.environ) if env is None else env
+        previous = task_reports(cwd, required_report) if required_report else ()
+        timeout = command_timeout(env, "TEMPLATE_RELEASE_TIMEOUT", 14400)
+        result = run_command(args, cwd=cwd, env=env, check=True, timeout=timeout)
+        if required_report and task_report(cwd, required_report, result.returncode, previous) != (
+            "PASS",
+            0,
+        ):
+            raise ValueError(f"{stage}: an obligatory check was skipped.")
 
 
 def make(root, cwd, stage, *arguments, env=None):
@@ -132,7 +175,26 @@ def make(root, cwd, stage, *arguments, env=None):
         "PYTHON": sys.executable,
         **(checks_environment(os.environ) if env is None else env),
     }
-    command(root, cwd, stage, "Make", "make", "-f", "make/Makefile", *arguments, env=settings)
+    goal = arguments[0]
+    required_report = (
+        "profile-matrix"
+        if goal == "tests" and "FULL=1" in arguments
+        else goal
+        if goal in {"verify", "build", "tests"}
+        else None
+    )
+    command(
+        root,
+        cwd,
+        stage,
+        "Make",
+        "make",
+        "-f",
+        "make/Makefile",
+        *arguments,
+        env=settings,
+        required_report=required_report,
+    )
 
 
 def docker_checks(root):
@@ -145,19 +207,20 @@ def docker_checks(root):
 def check_whitespace(root, *, env=None):
     settings = checks_environment(os.environ) if env is None else env
     with reported_stage(root, "Committed whitespace", "Git"):
-        previous = subprocess.run(
+        previous = run_command(
             ["git", "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", "HEAD^"],
             cwd=root,
             env=settings,
             check=False,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
         )
         if previous.returncode == 0:
             reference = f"refs/tags/{previous.stdout.decode('utf-8').strip()}"
             arguments = ("diff", "--check", reference, "HEAD", "--")
         else:
             arguments = ("show", "--format=", "--check", "HEAD")
-        subprocess.run(["git", *arguments], cwd=root, env=settings, check=True)
+        run_command(["git", *arguments], cwd=root, env=settings, check=True)
 
 
 def check_inventory(root, *, env=None):
@@ -168,7 +231,7 @@ def check_inventory(root, *, env=None):
 
 @contextmanager
 def scratch(root):
-    path = root / ".tmp"
+    path = checked_path(root, (".tmp",))
     path.mkdir(exist_ok=True)
     # Use extended paths for Python cleanup without exposing them to external tools.
     with tempfile.TemporaryDirectory(prefix="catalog-ci-", dir=filesystem_path(path)) as directory:
@@ -226,11 +289,12 @@ def cleanup_profile(root, project, name, env):
             path = Path("tools/docker") / config
             if not (project / path).is_file():
                 continue
-            result = subprocess.run(
+            result = run_command(
                 ["docker", "compose", "-f", path, "down", "--remove-orphans", "--rmi", "local"],
                 cwd=project,
                 env=env,
                 check=False,
+                timeout=120,
             )
             if result.returncode:
                 failed.append(config)
@@ -240,14 +304,15 @@ def cleanup_profile(root, project, name, env):
 
 def save_profile_reports(root, project):
     reports = project / "reports"
-    output = root / "reports" / "profile-smoke" / project.name
-    try:
-        for report in reports.rglob("report.md"):
-            target = output / report.relative_to(reports)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(report, target)
-    except OSError as error:
-        print(f"Could not save profile reports for {project.name}: {error}", file=sys.stderr)
+    evidence = list(reports.rglob("report.md"))
+    if not evidence:
+        raise ValueError(f"Missing profile reports for {project.name}")
+    for report in evidence:
+        target = checked_path(
+            root, ("reports", "profile-smoke", project.name, *report.relative_to(reports).parts)
+        )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(report, target)
 
 
 def profile_checks(root, name, *, python_version=None, env=None):
@@ -290,7 +355,13 @@ def profile_checks(root, name, *, python_version=None, env=None):
                     raise
                 print(error, file=sys.stderr)
             finally:
-                save_profile_reports(root, destination)
+                failed_before_evidence = failed or sys.exc_info()[0] is not None
+                try:
+                    save_profile_reports(root, destination)
+                except (OSError, ValueError) as error:
+                    if not failed_before_evidence:
+                        raise
+                    print(f"Could not save profile reports for {label}: {error}", file=sys.stderr)
 
 
 def fill_iac_fixture(project, name):
@@ -386,7 +457,7 @@ def check_wheel(root):
         installed = temporary / "installed"
         source = temporary / "source"
         source.mkdir()
-        for file in ("pyproject.toml", "README_EN.md", "VERSION"):
+        for file in ("pyproject.toml", "README.md", "VERSION"):
             shutil.copyfile(root / file, source / file)
         shutil.copytree(
             root / "tools", source / "tools", ignore=shutil.ignore_patterns("__pycache__")
@@ -429,7 +500,7 @@ def check_wheel(root):
             "-c",
             "import tools.build_catalog, tools.generators.generate_repository, "
             "tools.generators.update_repository, tools.scripts.release_workflow, tools.scripts.verify",
-            env={**os.environ, "PYTHONPATH": str(installed)},
+            env={**checks_environment(os.environ), "PYTHONPATH": str(installed)},
         )
 
 

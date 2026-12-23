@@ -172,7 +172,15 @@ class CatalogBuildTests(unittest.TestCase):
             for name in ("nested/CON.txt", "../outside"):
                 with self.assertRaisesRegex(ValueError, "Unsafe or unresolved portable path"):
                     catalog_builder.selection_paths(["VERSION", name])
-            for name in (".env", "nested/activation.UlF"):
+            for name in (
+                ".env",
+                "nested/activation.UlF",
+                "nested/.env-local",
+                "nested/.envrc",
+                "nested/.aws/credentials",
+                "nested/.ssh/id_ed25519",
+                "nested/private.jks",
+            ):
                 with self.assertRaisesRegex(ValueError, "Local file is tracked"):
                     catalog_builder.selection_paths(["VERSION", name], strict=True)
             alias = root / "Alias"
@@ -183,6 +191,22 @@ class CatalogBuildTests(unittest.TestCase):
             self.track(root, "VERSION", "Alias")
             with self.assertRaisesRegex(ValueError, "Unsafe snapshot input"):
                 build_catalog_assets(root, root / "assets", profiles=())
+
+    def test_snapshot_preserves_source_documents_named_like_outputs(self):
+        documents = [
+            "docs/builds/how-to.md",
+            "src/net-apiapp-tmpl/overlay/docs/reports/guide.md",
+            "src/net-apiapp-tmpl/overlay/docs/bin/readme.md",
+            "src/net-apiapp-tmpl/overlay/src/{{PRJ_NAME}}.Api/Resources/bin/example.md",
+            "src/base-tmpl/docs/.env.example",
+        ]
+        outputs = [
+            "builds/catalog/archive.zip",
+            "src/net-apiapp-tmpl/overlay/src/{{PRJ_NAME}}.Api/bin/Release/file.dll",
+            "src/net-unity-tmpl/overlay/src/{{PRJ_NAME}}/Library/output.bin",
+        ]
+        self.assertEqual(sorted(documents), catalog_builder.selection_paths(documents + outputs))
+        self.assertEqual(sorted(documents), catalog_builder.selection_paths(documents, strict=True))
 
     def test_selection_rejects_case_collisions_and_accepts_env_example(self):
         self.assertEqual(
@@ -430,6 +454,18 @@ with staged_outputs(root / '.catalog.build', {'catalog': root / 'catalog', 'site
                 original = (ROOT / f"CHANGELOG{suffix}.md").read_text(encoding="utf-8")
                 page = (ROOT / "docs" / f"changelog{suffix}.md").read_text(encoding="utf-8")
                 self.assertEqual(original.strip(), page.split("---\n", 2)[2].strip())
+
+    def test_documentation_source_links_resolve(self):
+        for document in (ROOT / "docs").rglob("*.md"):
+            source = document.read_text(encoding="utf-8")
+            links = re.findall(r"\]\(([^\s)]+)\)", source)
+            links.extend(re.findall(r'href="([^"]+)"', source))
+            for href in links:
+                url = urlsplit(href)
+                if url.scheme or url.netloc or not url.path:
+                    continue
+                with self.subTest(document=document.name, href=href):
+                    self.assertTrue((document.parent / unquote(url.path)).exists())
 
     def test_jekyll_builds_the_bilingual_pages_site(self) -> None:
         with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:

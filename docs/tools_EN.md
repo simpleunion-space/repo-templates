@@ -26,10 +26,10 @@ Run public commands with `make -f make/Makefile <target>` from the repository ro
 | `tools/scripts/ci_checks.py` | Runs the additional local component, native portability, and runtime checks before release. |
 | `tools/scripts/check_root_coverage.py` | Checks Python coverage thresholds for the catalog. |
 | `tools/scripts/run_compose.py` | Runs Compose and profile-specific host tasks and writes a shared Markdown report. |
-| `tools/scripts/release_workflow.py` | Prepares TAR.GZ and ZIP before tagging, supplements reviewed releases, and coordinates publication. |
-| `tools/scripts/release_publish.py` | Publishes both archives through the GitHub and GitVerse APIs, verifies attachments, and resumes publication. |
+| `tools/scripts/release_workflow.py` | Prepares and stores reviewed TAR.GZ and ZIP sets, recovers interrupted preparation, and coordinates publication. |
+| `tools/scripts/release_publish.py` | Inspects both hosts before mutation, uploads missing archives, verifies attachments, and resumes publication. |
 | `tools/scripts/release_config.py` | Validates Git remotes, resolves HTTPS URLs for tag reads, and reads REST API tokens. |
-| `tools/scripts/release_pages.py` | Validates locally built documentation during release preparation. |
+| `tools/scripts/release_pages.py` | Validates the required bilingual pages, links, anchors, assets, and changelog versions during release preparation. |
 | `tests/prepare_cli_offline_image.py` | Builds a .NET image with Coverlet from a local package. |
 | `tests/cli_smoke_e2e.py` | Exercises the generated .NET CLI and its coverage in Docker. |
 
@@ -58,7 +58,7 @@ Names without a directory are relative to `tools/scripts/`. Child profiles inher
 | `net` | `verify.py` checks solution and SDK configuration, `build.py` builds components, and `tests.py` checks formatting and runs tests. Under `tools/coverage/`, `run.py` collects results, `gate.py` checks thresholds, `merge.py` combines reports, `cli_smoke.py` runs the CLI under Coverlet, and `cli_target.py` records and starts the instrumented process. |
 | `net-cliapp` | The generator writes the `.csproj` path and expected output for each CLI to `tools/coverage/policy.json`. The shared runner checks that list against `templates.json`, runs a separate Coverlet smoke test for each CLI, and merges the results with the unit-test coverage. |
 | `net-unity` | `native_tasks.py` runs Unity CLI on a temporary copy prepared by `unity_project.py`. `unity_credentials.py` reads keys from a local file. `verify-unity.py` checks the layout, and `verify-unity-results.py` checks the XML. |
-| `python` | `verify.py` checks components and test directories, `build.py` builds wheels and sdists, `tests.py` runs Ruff and tests, and `install_runtime.py` installs the app and its selected local library. Under `tools/coverage/`, `run.py` runs pytest, `pytest_plugin.py` records skipped tests, and `gate.py` checks completeness and thresholds. |
+| `python` | `verify.py` checks components and test directories, `build.py` builds wheels and sdists, `tests.py` runs Ruff, tests source coverage, and installs and tests the built wheel and sdist in isolated environments, and `install_runtime.py` installs the app and its selected local library. Under `tools/coverage/`, `run.py` runs pytest, `pytest_plugin.py` records skipped tests, and `gate.py` checks completeness and thresholds. |
 | `mkdocs-site` | `verify.py` checks the site layout, `build.py` builds the site, and `tests.py` runs a temporary strict build and unittest. |
 | `roadmap` | `verify.py` runs Roadmap checks, `check-roadmap.py` checks links and anchors, `tests.py` runs unittest, and `check_coverage.py` checks validator coverage. |
 | `ansible` | `verify.py` checks Ansible layout and `tests.py` runs unittest and `ansible-lint`. |

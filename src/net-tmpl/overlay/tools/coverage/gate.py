@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Fail-closed aggregate line and branch gate for disjoint Cobertura reports."""
 import argparse
 from dataclasses import dataclass

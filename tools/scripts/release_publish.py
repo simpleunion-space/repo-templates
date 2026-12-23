@@ -3,6 +3,7 @@
 import json
 import os
 import re
+from dataclasses import dataclass
 from http.client import IncompleteRead
 from itertools import count
 from time import sleep
@@ -11,16 +12,20 @@ from urllib.parse import quote, unquote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
 
-RELEASE_HOSTS = ("github", "gitverse")
+from tools.scripts.release_config import HOSTS
+
+RELEASE_HOSTS = tuple(HOSTS)
 GITHUB_UPLOAD_BASE = "https://uploads.github.com"
+GITHUB_API_VERSION = "2026-03-10"
 GITVERSE_API_BASE = "https://api.gitverse.ru"
 TRANSIENT_STATUS = frozenset({429, 500, 502, 503, 504})
 
 
 class ApiError(ValueError):
-    def __init__(self, method, url, status, code=None):
+    def __init__(self, method, url, status, code=None, retry_after=None):
         self.status = status
         self.code = code
+        self.retry_after = retry_after
         detail = f"HTTP {status}, {code}" if code else f"HTTP {status}"
         super().__init__(f"{method} {url} failed ({detail})")
 
@@ -59,13 +64,16 @@ class Api:
             except REQUEST_ERRORS as error:
                 if attempt + 1 == attempts or not transient(error):
                     raise
-                sleep(2**attempt)
+                retry_after = getattr(error, "retry_after", None)
+                sleep(max(2**attempt, retry_after or 0))
 
     def request_once(self, method, path, data, content_type, accept, base):
         request = Request(f"{base}{path}", data=data, method=method)
         if self.credential is not None:
             request.add_unredirected_header("Authorization", self.credential)
         request.add_header("Accept", accept or self.accept)
+        if base in {"https://api.github.com", GITHUB_UPLOAD_BASE}:
+            request.add_header("X-GitHub-Api-Version", GITHUB_API_VERSION)
         if content_type:
             request.add_header("Content-Type", content_type)
         try:
@@ -82,7 +90,13 @@ class Api:
                     if not isinstance(code, str) or not re.fullmatch(r"[A-Z0-9_]{1,64}", code):
                         code = None
             route = urlsplit(path).path
-            raise ApiError(method, f"{base}{route}", error.code, code) from None
+            retry_after = error.headers.get("Retry-After", "")
+            delay = (
+                min(int(retry_after), 60)
+                if retry_after.isascii() and retry_after.isdecimal() and len(retry_after) <= 5
+                else None
+            )
+            raise ApiError(method, f"{base}{route}", error.code, code, delay) from None
 
     def json(self, method, path, payload=None):
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
@@ -196,7 +210,7 @@ def find_release(api, host, releases, tag):
     return gitverse_release_by_tag(api, releases, tag)
 
 
-def preflight(host, tag):
+def preflight(host, tag, files=()):
     """Check read access and release lookup without creating or changing a release."""
     api, repository = release_api(host)
     api.json("GET", repository)
@@ -205,8 +219,16 @@ def preflight(host, tag):
     release = find_release(api, host, f"{repository}/releases", tag)
     if release is None:
         print(f"{display} has no release for the verified tag {tag}", flush=True)
+        missing = files
     else:
         print(f"{display} release for {tag} is accessible", flush=True)
+        missing = missing_archives(api, host, f"{repository}/releases", release, files)
+        if missing and host == "github":
+            github_upload_path(release, f"{repository}/releases/{component(release['id'])}")
+    for file in files:
+        state = "missing (would upload)" if file in missing else "verified (already present)"
+        print(f"{display}: {file.name}: {state}", flush=True)
+    return tuple(file.name for file in missing)
 
 
 def github_upload_path(release, path):
@@ -260,6 +282,8 @@ def verify_published(host, tag, file):
     release = find_release(api, host, releases, tag)
     if release is None or release["draft"]:
         raise ValueError(f"Published release {tag} not found on {host}")
+    if release.get("is_authorized_only") is True:
+        raise ValueError(f"Published release {tag} on {host} requires authorization")
     path = f"{releases}/{component(release['id'])}"
     assets = release.get("assets", [])
     method = matching_archive(api, host, releases, path, assets, file.name, file.read_bytes())
@@ -283,95 +307,144 @@ def upload_asset(api, github, upload_path, name, file):
         api.upload(destination, "attachment", file, name=name)
 
 
-def publish_draft_host(host, tag, files):
-    github = host == "github"
+def is_starter(host, asset):
+    return host == "github" and asset.get("state") == "starter" and asset.get("size") == 0
+
+
+def missing_archives(api, host, releases, release, files):
+    """Verify all present archives before any mutation, including in an existing release."""
+    if release.get("is_authorized_only") is True:
+        raise ValueError(f"Release {release['tag_name']} on {host} requires authorization")
+    path = f"{releases}/{component(release['id'])}"
+    assets = release.get("assets", [])
+    missing = []
+    for file in files:
+        asset = find_asset(assets, file.name)
+        if asset is None or is_starter(host, asset):
+            missing.append(file)
+        else:
+            matching_archive(api, host, releases, path, assets, file.name, file.read_bytes())
+    if missing and release.get("immutable"):
+        raise ValueError(f"Cannot add assets to immutable release {release['tag_name']}")
+    return missing
+
+
+@dataclass
+class StagedRelease:
+    host: str
+    api: Api
+    releases: str
+    release: dict
+
+    @property
+    def path(self):
+        return f"{self.releases}/{component(self.release['id'])}"
+
+    def refresh(self):
+        record = self.api.json("GET", self.path)
+        if record["id"] != self.release["id"] or record["tag_name"] != self.release["tag_name"]:
+            raise ValueError(f"Unexpected release for {self.release['tag_name']}")
+        self.release = record
+        return record
+
+
+def create_draft(api, host, releases, tag, check_tag):
+    draft = {"tag_name": tag, "name": tag, "draft": True, "prerelease": is_prerelease(tag)}
+    if host == "github":
+        draft["generate_release_notes"] = True
+    else:
+        draft["body"] = f"Catalog release {tag}."
+    if check_tag:
+        check_tag()
+    try:
+        release = api.json("POST", releases, draft)
+    except MUTATION_ERRORS as error:
+        if not ambiguous_mutation(error):
+            raise
+        release = find_release(api, host, releases, tag)
+        if release is None:
+            raise
+    else:
+        if release["tag_name"] != tag or not release["draft"]:
+            raise ValueError(f"Unexpected draft returned for {tag}")
+    return release
+
+
+def stage_release(host, tag, files, check_tag):
     api, repository = release_api(host)
     releases = f"{repository}/releases"
-
     release = find_release(api, host, releases, tag)
     if release is None:
-        draft = {
-            "tag_name": tag,
-            "name": tag,
-            "draft": True,
-            "prerelease": is_prerelease(tag),
-        }
-        if github:
-            draft["generate_release_notes"] = True
-        else:
-            draft["body"] = f"Catalog release {tag}."
-        try:
-            release = api.json("POST", releases, draft)
-        except MUTATION_ERRORS as error:
-            if not ambiguous_mutation(error):
-                raise
-            release = find_release(api, host, releases, tag)
-            if release is None:
-                raise
-        else:
-            if release["tag_name"] != tag or not release["draft"]:
-                raise ValueError(f"Unexpected draft returned for {tag}")
-
-    release_id = release["id"]
-    path = f"{releases}/{component(release_id)}"
-
-    def refresh():
-        result = api.json("GET", path)
-        if result["id"] != release_id or result["tag_name"] != tag:
-            raise ValueError(f"Unexpected release for {tag}")
-        return result
-
-    def matching_asset(assets, file):
-        return matching_archive(api, host, releases, path, assets, file.name, file.read_bytes())
-
-    assets = list(release.get("assets", []))
-    starters = []
-    if github and release["draft"]:
-        # A failed GitHub upload may leave an empty starter placeholder.
-        for file in files:
-            asset = find_asset(assets, file.name)
-            if asset and asset.get("state") == "starter" and asset.get("size") == 0:
-                starters.append(asset)
-                assets.remove(asset)
-    missing = [file for file in files if not matching_asset(assets, file)]
-    if not release["draft"] and not missing:
-        return
-    if missing and release.get("immutable"):
-        raise ValueError(f"Cannot add assets to immutable release {tag}")
-    for asset in starters:
-        try:
-            api.request("DELETE", f"{releases}/assets/{component(asset['id'])}")
-        except ApiError as error:
-            if error.status != 404:
-                raise
+        release = create_draft(api, host, releases, tag, check_tag)
+    staged = StagedRelease(host, api, releases, release)
+    missing = missing_archives(api, host, releases, release, files)
+    if missing and host == "github":
+        github_upload_path(release, staged.path)
     for file in missing:
-        upload_path = github_upload_path(release, path) if github else f"{path}/assets"
+        if check_tag:
+            check_tag()
+        # Refresh before each upload. Never overwrite an archive that arrived since preflight.
+        record = staged.refresh()
+        if not missing_archives(api, host, releases, record, (file,)):
+            continue
+        asset = find_asset(record.get("assets", []), file.name)
+        upload_path = (
+            github_upload_path(record, staged.path) if host == "github" else f"{staged.path}/assets"
+        )
+        if asset is not None:
+            # missing_archives admits only a verified empty GitHub starter here.
+            try:
+                api.request("DELETE", f"{releases}/assets/{component(asset['id'])}")
+            except ApiError as error:
+                if error.status != 404:
+                    raise
         try:
-            upload_asset(api, github, upload_path, file.name, file)
+            upload_asset(api, host == "github", upload_path, file.name, file)
         except MUTATION_ERRORS as error:
             if not ambiguous_mutation(error):
                 raise
-            if not matching_asset(refresh()["assets"], file):
+            if missing_archives(api, host, releases, staged.refresh(), (file,)):
                 raise
-    release = refresh()
-    for file in files:
-        if not matching_asset(release["assets"], file):
-            raise ValueError(f"Missing release archive: {file.name}")
-    if release["draft"]:
-        try:
-            published = api.json("PATCH", path, {"draft": False})
-        except MUTATION_ERRORS as error:
-            if not ambiguous_mutation(error):
-                raise
-            published = refresh()
-            if published["draft"]:
-                raise
-        if published["id"] != release_id or published["tag_name"] != tag or published["draft"]:
-            raise ValueError(f"Release {tag} was not confirmed as published")
+    if missing or release["draft"]:
+        record = staged.refresh()
+        remaining = missing_archives(api, host, releases, record, files)
+        if remaining:
+            raise ValueError(f"Missing release archive: {remaining[0].name}")
+    return staged
 
 
-def publish(host, tag, files):
-    if host not in RELEASE_HOSTS:
-        raise ValueError(f"Unsupported release host: {host}")
-    publish_draft_host(host, tag, files)
-    print(f"Verified published release {tag} on {host}")
+def complete_release(staged, files, check_tag=None):
+    """Publish a verified draft after both hosts have finished uploading their archives."""
+    if not staged.release["draft"]:
+        return
+    if check_tag:
+        check_tag()
+    record = staged.refresh()
+    remaining = missing_archives(staged.api, staged.host, staged.releases, record, files)
+    if remaining:
+        raise ValueError(f"Missing release archive: {remaining[0].name}")
+    if not record["draft"]:
+        return
+    try:
+        published = staged.api.json("PATCH", staged.path, {"draft": False})
+    except MUTATION_ERRORS as error:
+        if not ambiguous_mutation(error):
+            raise
+        published = staged.refresh()
+        if published["draft"]:
+            raise
+    if (
+        published["id"] != record["id"]
+        or published["tag_name"] != record["tag_name"]
+        or published["draft"]
+    ):
+        raise ValueError(f"Release {record['tag_name']} was not confirmed as published")
+    staged.release = published
+
+
+def publish(host, tag, files, *, check_tag=None, finalize=True):
+    staged = stage_release(host, tag, files, check_tag)
+    if finalize:
+        complete_release(staged, files, check_tag)
+        print(f"Verified published release {tag} on {host}")
+    return staged

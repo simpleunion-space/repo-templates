@@ -8,4 +8,6 @@ The `PYTHON_VERSION` generation parameter selects the Docker image, minimum comp
 
 The workspace recommends `ms-python.python` and `charliermarsh.ruff`; VS Code only suggests these extensions and does not install them automatically. `verify`, `build`, and `tests` process all selected components.
 
-Each component's `project.readme` points to its Russian `README.md`. `verify` checks that the referenced file exists inside that component. The English `README_EN.md` is optional. Skips, expected failures, and unexpected passes fail the coverage check independently of pytest's terminal reporter.
+Each component's `project.readme` points to its Russian `README.md`. `verify` checks required package name and version metadata and the referenced README inside that component. The English `README_EN.md` is optional. Skips, expected failures, and unexpected passes fail the coverage check independently of pytest's terminal reporter.
+
+`tests` creates wheel and sdist files for all selected components in `.tmp`, installs each format along with local libraries in a separate virtual environment, and runs a copied test suite there. These checks exercise distributable packages. Source coverage runs as a separate stage. Standalone `tests` needs no previous build in `builds/`.

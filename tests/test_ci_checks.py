@@ -30,7 +30,10 @@ class CiChecksTest(unittest.TestCase):
             patch.object(Path, "write_text", side_effect=PermissionError("read-only")),
             redirect_stderr(output),
         ):
-            with ci_checks.reported_stage(self.root, "build", "example"):
+            with (
+                self.assertRaises(PermissionError),
+                ci_checks.reported_stage(self.root, "build", "example"),
+            ):
                 pass
             with (
                 self.assertRaises(subprocess.CalledProcessError) as failed,
@@ -61,17 +64,18 @@ class CiChecksTest(unittest.TestCase):
             elif target == "build":
                 raise subprocess.CalledProcessError(7, ["build"])
 
-        def cleanup(args, *, cwd, env, check):
+        def cleanup(args, *, cwd, env, check, timeout):
             commands.append(args)
             self.assertEqual(projects[0], env["COMPOSE_PROJECT_NAME"])
             self.assertEqual(projects[0], cwd.name)
             self.assertFalse(check)
+            self.assertEqual(120, timeout)
             return subprocess.CompletedProcess(args, 0)
 
         with (
             patch.object(ci_checks, "make", side_effect=make),
             patch.object(ci_checks, "runtime_checks") as runtime,
-            patch.object(subprocess, "run", side_effect=cleanup),
+            patch.object(ci_checks, "run_command", side_effect=cleanup),
             self.assertRaises(subprocess.CalledProcessError) as failed,
         ):
             ci_checks.profile_checks(self.root, "python", python_version="3.13")
@@ -248,11 +252,18 @@ class CiChecksTest(unittest.TestCase):
             "GITHUB_API_TOKEN=fixture-gh\nGITVERSE_API_TOKEN=fixture-gv\nGITFLIC_API_TOKEN=fixture-gf\n"
         )
         source.write_text(contents, encoding="utf-8-sig")
+
+        def logged_catalog(command, cwd, env, log):
+            report = cwd / "reports" / "tests" / log.parent.parent.name / "report.md"
+            report.parent.mkdir(parents=True)
+            report.write_text("Status: **PASS**\nExit code: 0\n", encoding="utf-8")
+            return 0
+
         with (
             patch.object(
                 profile_matrix, "selections", return_value={"net-unity": ["PROFILE=net-unity"]}
             ),
-            patch.object(profile_matrix, "logged_call", return_value=0) as logged,
+            patch.object(profile_matrix, "logged_call", side_effect=logged_catalog) as logged,
             patch.object(
                 profile_matrix, "profile", return_value=dict.fromkeys(profile_matrix.STAGES, "PASS")
             ) as profile,
@@ -306,6 +317,9 @@ class CiChecksTest(unittest.TestCase):
             if args[0] != "make":
                 self.assertEqual(self.root, cwd)
                 self.assertNotIn("UNITY_ENV_FILE", env)
+                report = cwd / "reports" / "tests" / "fixture" / "report.md"
+                report.parent.mkdir(parents=True)
+                report.write_text("Status: **PASS**\nExit code: 0\n", encoding="utf-8")
                 return subprocess.CompletedProcess(args, 0)
             task = args[3]
             if task == "generate":
@@ -327,16 +341,14 @@ class CiChecksTest(unittest.TestCase):
                 self.assertNotIn("UNITY_ENV_FILE", env)
             report = cwd / "reports" / task / "fixture" / "report.md"
             report.parent.mkdir(parents=True)
-            code, status = 0, "PASS"
-            if (cwd.name, task) == ("base", "build"):
-                code, status = 2, "SKIP"
-            elif (cwd.name, task) == ("net-unity", "tests"):
+            status, code = profile_matrix.expected_outcome(cwd.name, task)
+            if (cwd.name, task) == ("net-unity", "tests"):
                 code, status = 1, "FAIL"
-            report.write_text(f"Status: **{status}**\n", encoding="utf-8")
+            report.write_text(f"Status: **{status}**\nExit code: {code}\n", encoding="utf-8")
             return subprocess.CompletedProcess(args, code)
 
         with (
-            patch.object(subprocess, "run", side_effect=commands),
+            patch.object(profile_matrix, "run_command", side_effect=commands),
             patch.object(profile_matrix, "cleanup_profile") as cleanup,
         ):
             self.assertEqual(1, profile_matrix.run(self.root, env))
@@ -353,9 +365,52 @@ class CiChecksTest(unittest.TestCase):
         (report,) = (self.root / "reports/profile-matrix").glob("*/report.md")
         result = report.read_text(encoding="utf-8")
         self.assertIn("| `net-unity` | PASS | PASS | PASS | FAIL | PASS |", result)
-        self.assertIn("| `base` | PASS | PASS | SKIP | PASS | PASS |", result)
+        self.assertIn("| `base` | PASS | PASS | SKIP | SKIP | PASS |", result)
         self.assertNotIn("matrix-secret", result)
         self.assertTrue(all(not path.read_bytes() for path in (work / "logs").glob("*.log")))
+        per_task = report.parent / "profiles"
+        self.assertEqual(66, len(list(per_task.rglob("report.md"))))
+
+    def test_matrix_requires_one_consistent_report_and_expected_status(self):
+        path = self.root / "reports" / "tests" / "fixture" / "report.md"
+        path.parent.mkdir(parents=True)
+        for content, code in (
+            ("Status: **FAIL**\nExit code: 0\n", 0),
+            ("Status: **SKIP**\nExit code: 0\n", 0),
+            ("Status: **PASS**\nExit code: 1\n", 0),
+            ("Status: **PASS**\n", 0),
+            ("Status: **PASS**\nStatus: **FAIL**\nExit code: 0\n", 0),
+            ("Status: **PASS**\nExit code: 0\n", 2),
+        ):
+            with self.subTest(content=content, code=code):
+                path.write_text(content, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    profile_matrix.task_status(self.root, "tests", code, "net-all")
+        path.write_text("Status: **PASS**\nExit code: 0\n", encoding="utf-8")
+        self.assertEqual("PASS", profile_matrix.task_status(self.root, "tests", 0, "net-all"))
+        with self.assertRaises(ValueError):
+            profile_matrix.task_status(self.root, "tests", 0, "net-all", previous={path})
+        # A failed command cannot claim a skipped build, even if its status says SKIP.
+        path.write_text("Status: **SKIP**\nExit code: 1\n", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            profile_matrix.task_status(self.root, "tests", 2, "base")
+
+    def test_ci_make_rejects_successful_command_with_skipped_or_missing_report(self):
+        for status in ("SKIP", None):
+            with self.subTest(status=status):
+
+                def run(args, *, status=status, **kwargs):
+                    if status:
+                        report = self.root / "reports" / "verify" / "skip" / "report.md"
+                        report.parent.mkdir(parents=True, exist_ok=True)
+                        report.write_text(f"Status: **{status}**\nExit code: 0\n", encoding="utf-8")
+                    return subprocess.CompletedProcess(args, 0)
+
+                with (
+                    patch.object(ci_checks, "run_command", side_effect=run),
+                    self.assertRaises(ValueError),
+                ):
+                    ci_checks.make(self.root, self.root, "verify stage", "verify")
 
 
 if __name__ == "__main__":

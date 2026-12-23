@@ -17,10 +17,10 @@ from pathlib import Path, PurePosixPath
 if __package__:
     from ..scripts import template_paths
     from .manifest import replay_arguments, template_receipt, version
-    from .release import CATALOG, git, read_archive, render
+    from .release import CATALOG, child_environment, git, read_archive, render
 else:
     from manifest import replay_arguments, template_receipt, version
-    from release import CATALOG, git, read_archive, render
+    from release import CATALOG, child_environment, git, read_archive, render
     from scripts import template_paths
 
 RECEIPT = "templates.json"
@@ -63,7 +63,28 @@ def data(state):
     return base64.b64decode(state["data"], validate=True)
 
 
-def atomic_write(path, content, executable=False, *, mode=None, temporary=None, private=False):
+def file_identity_info(info):
+    return [info.st_dev, info.st_ino]
+
+
+def owns_file(path, identity):
+    """Use recorded filesystem identity and reject an unconfirmed replacement."""
+    if identity is None or not identity[1]:
+        return False
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    return (
+        stat.S_ISREG(info.st_mode)
+        and not template_paths.is_link(info)
+        and file_identity_info(info) == identity
+    )
+
+
+def atomic_write(
+    path, content, executable=False, *, mode=None, temporary=None, private=False, on_create=None
+):
     if temporary is None:
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, name = tempfile.mkstemp(prefix=".template-write-", dir=path.parent)
@@ -71,25 +92,36 @@ def atomic_write(path, content, executable=False, *, mode=None, temporary=None, 
     else:
         temp = temporary
         fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+    identity = file_identity_info(os.fstat(fd))
     try:
         with os.fdopen(fd, "wb") as stream:
+            if on_create is not None:
+                on_create(identity)
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
         if os.name != "nt" and not private:
             temp.chmod(mode if mode is not None else (0o755 if executable else 0o644))
+        if not owns_file(temp, identity):
+            raise ValueError(f"Temporary file changed while writing: {temp}")
         os.replace(temp, path)
     finally:
-        temp.unlink(missing_ok=True)
+        if owns_file(temp, identity):
+            temp.unlink(missing_ok=True)
 
 
-def replace_file(root, rel, state, *, temporary=None):
+def replace_file(root, rel, state, *, temporary=None, on_create=None):
     path = checked_path(root, relative_path(rel).parts)
     if state is None:
         path.unlink(missing_ok=True)
     else:
         atomic_write(
-            path, data(state), state["executable"], mode=state.get("mode"), temporary=temporary
+            path,
+            data(state),
+            state["executable"],
+            mode=state.get("mode"),
+            temporary=temporary,
+            on_create=on_create,
         )
 
 
@@ -157,7 +189,10 @@ def merge_text(old, current, new, scratch):
     for path, content in zip(paths, texts, strict=True):
         path.write_bytes(content)
     result = subprocess.run(
-        ["git", "merge-file", "-p", *map(str, paths)], capture_output=True, check=False
+        ["git", "merge-file", "-p", *map(str, paths)],
+        capture_output=True,
+        check=False,
+        env=child_environment(),
     )
     if result.returncode:
         return None
@@ -458,13 +493,18 @@ def apply_actions(root, journal, actions):
         if "from" in item:
             backup = relative_path(item["path"]).with_name(f".template-rename-{uuid.uuid4().hex}")
             item["renameBackup"] = backup.as_posix()
-    record = {"state": "pending", "actions": actions, "createdDirectories": {}}
+    record = {"state": "pending", "actions": actions, "createdDirectories": {}, "started": 0}
     journal_write(journal, record)
-    for item in actions:
+    for index, item in enumerate(actions):
         path = item["path"]
         source = item.get("from", path)
         if not matches(root, source, item["before"]):
             raise ValueError(f"Managed file changed while applying: {source}")
+        if "from" in item:
+            source_info = checked_path(root, relative_path(source).parts).lstat()
+            item["renameIdentity"] = file_identity_info(source_info)
+        record["started"] = index + 1
+        journal_write(journal, record)
         create_parents(root, journal, record, item)
         if "from" in item:
             if case_siblings(root, path) != {relative_path(source).name}:
@@ -473,14 +513,34 @@ def apply_actions(root, journal, actions):
             if not matches(root, backup.as_posix(), None):
                 raise ValueError(f"Rename backup path is occupied: {backup}")
             checked_path(root, relative_path(source).parts).rename(root / backup)
-        replace_file(root, item["path"], item["after"], temporary=journal_temporary(root, item))
+        replace_file(
+            root,
+            item["path"],
+            item["after"],
+            temporary=journal_temporary(root, item),
+            on_create=track_temporary(journal, record, item),
+        )
     record["state"] = "complete"
     journal_write(journal, record)
     try:
-        retire_rename_backups(root, actions)
+        retire_rename_backups(root, actions, legacy=False)
         journal.unlink()
     except (OSError, ValueError) as error:
         print(f"Update completed; run recover to clear its journal: {error}", file=sys.stderr)
+
+
+def track_temporary(journal, record, item):
+    def created(identity):
+        item["temporaryIdentity"] = identity
+        journal_write(journal, record)
+
+    return created
+
+
+def owns_rename_backup(root, item, backup, *, legacy):
+    return (legacy or owns_file(root / backup, item.get("renameIdentity"))) and matches(
+        root, backup.as_posix(), item["before"]
+    )
 
 
 def journal_temporary(root, item):
@@ -491,21 +551,21 @@ def journal_temporary(root, item):
         r"\.template-write-[0-9a-f]{32}", temporary.name
     ):
         raise ValueError("Invalid temporary path in update journal")
-    return checked_path(root, temporary.parts)
+    return checked_path(root, temporary.parent.parts) / temporary.name
 
 
-def retire_rename_backups(root, actions):
+def retire_rename_backups(root, actions, *, legacy):
     for item in actions:
         if "from" in item:
             backup = rename_backup(item)
             path = checked_path(root, backup.parts)
             if not matches(root, backup.as_posix(), None):
-                if not matches(root, backup.as_posix(), item["before"]):
+                if not owns_rename_backup(root, item, backup, legacy=legacy):
                     raise ValueError(f"Unexpected local change in rename backup: {backup}")
                 path.unlink()
 
 
-def check_rollback(root, item):
+def check_rollback(root, item, *, legacy):
     path = item["path"]
     if "from" not in item:
         if matches(root, path, item["before"]) or matches(root, path, item["after"]):
@@ -518,30 +578,52 @@ def check_rollback(root, item):
         if (
             siblings == {source.name}
             and matches(root, item["from"], item["before"])
-            and matches(root, backup.as_posix(), None)
+            and (
+                matches(root, backup.as_posix(), None)
+                or (not legacy and not owns_file(root / backup, item.get("renameIdentity")))
+            )
         ):
             return
-        if matches(root, backup.as_posix(), item["before"]) and (
+        if owns_rename_backup(root, item, backup, legacy=legacy) and (
             not siblings or (siblings == {target.name} and matches(root, path, item["after"]))
         ):
             return
     raise ValueError(f"Unexpected local change prevents recovery: {path}")
 
 
-def rollback_action(root, item):
+def rollback_action(root, item, journal, record, *, legacy):
     temporary = journal_temporary(root, item)
-    if temporary is not None:
-        temporary.unlink(missing_ok=True)
+    if temporary is not None and owns_file(temporary, item.get("temporaryIdentity")):
+        expected = item.get("temporaryExpected") or item["after"]
+        if expected is not None and data(expected).startswith(temporary.read_bytes()):
+            temporary.unlink(missing_ok=True)
     path = item["path"]
     if "from" in item:
         backup = rename_backup(item)
-        if matches(root, backup.as_posix(), None):
+        if matches(root, backup.as_posix(), None) or (
+            not legacy and not owns_file(root / backup, item.get("renameIdentity"))
+        ):
             return
         if case_siblings(root, path):
             checked_path(root, relative_path(path).parts).unlink()
         (root / backup).rename(checked_path(root, relative_path(item["from"]).parts))
     elif matches(root, path, item["after"]):
-        replace_file(root, path, item["before"], temporary=temporary)
+        if not legacy and item["before"] is not None:
+            # Never overwrite an unconfirmed file at a previously reserved path.
+            item["temporary"] = (
+                PurePosixPath(path).with_name(f".template-write-{uuid.uuid4().hex}").as_posix()
+            )
+            item.pop("temporaryIdentity", None)
+            item["temporaryExpected"] = item["before"]
+            journal_write(journal, record)
+            temporary = journal_temporary(root, item)
+        replace_file(
+            root,
+            path,
+            item["before"],
+            temporary=None if legacy else temporary,
+            on_create=None if legacy else track_temporary(journal, record, item),
+        )
 
 
 def recover(root, journal):
@@ -550,6 +632,11 @@ def recover(root, journal):
     record = json.loads(journal.read_bytes())
     if record["state"] == "pending":
         actions = record["actions"]
+        started = record.get("started", len(actions))
+        legacy = "started" not in record
+        if type(started) is not int or not 0 <= started <= len(actions):
+            raise ValueError("Invalid action progress in update journal")
+        actions = actions[:started]
         # Older journals list prospective directories, without proof of creation.
         directories = {
             relative_path(name): identity
@@ -558,9 +645,9 @@ def recover(root, journal):
         if not directories.keys() <= parent_directories(actions):
             raise ValueError("Invalid directories in update journal")
         for item in actions:
-            check_rollback(root, item)
+            check_rollback(root, item, legacy=legacy)
         for item in reversed(actions):
-            rollback_action(root, item)
+            rollback_action(root, item, journal, record, legacy=legacy)
         for parent in sorted(directories, key=lambda path: (-len(path.parts), path)):
             try:
                 path = checked_path(root, parent.parts)
@@ -573,7 +660,7 @@ def recover(root, journal):
                 if error.errno not in {errno.ENOTEMPTY, errno.EEXIST}:
                     raise
     elif record["state"] == "complete":
-        retire_rename_backups(root, record.get("actions", ()))
+        retire_rename_backups(root, record.get("actions", ()), legacy="started" not in record)
     else:
         raise ValueError("Unsupported update journal")
     journal.unlink()

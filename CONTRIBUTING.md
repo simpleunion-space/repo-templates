@@ -10,7 +10,7 @@ make -f make/Makefile tests
 make -f make/Makefile build CONFIG=Release
 ```
 
-Для изменения профиля сгенерируйте проект в новом каталоге под `.tmp/` и прогоните применимые команды его Makefile. Сопроводите изменение проверкой и обновите русскую и английскую документацию. Добавляйте в `tools/catalog-files.txt` новые исходные файлы каталога и удаляйте из списка пути, которые исчезли.
+Для изменения профиля сгенерируйте проект в новом каталоге под `.tmp/` и прогоните применимые команды его Makefile. Сопроводите изменение проверкой и обновите русскую и английскую документацию. Новые исходные файлы включаются в локальный архив каталога после добавления в индекс Git.
 
 Указывайте версии для контейнерных образов и других зависимостей.
 
@@ -20,7 +20,7 @@ make -f make/Makefile build CONFIG=Release
 
 Use the bug or feature form in Issues. Include the profile, catalog version, operating system, Make commands, expected result, and relevant output with secrets removed.
 
-Run the three catalog checks above before opening a pull request. For profile changes, generate a fresh project under `.tmp/` and run its applicable Make targets. Add a regression check and update the Russian and English documentation. Keep `tools/catalog-files.txt` in sync when adding or removing catalog sources.
+Run the three catalog checks above before opening a pull request. For profile changes, generate a fresh project under `.tmp/` and run its applicable Make targets. Add a regression check and update the Russian and English documentation. The local catalog archive includes new source files after they are added to the Git index.
 
 Use version references for container images, and other dependencies.
 

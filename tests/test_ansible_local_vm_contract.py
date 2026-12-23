@@ -33,14 +33,14 @@ class AnsibleLocalVmContractTests(unittest.TestCase):
                 for status in ("PASS", "FAIL", "SKIP", "NOT_APPLICABLE"):
                     self.assertIn(status, text)
                 for module in (
-                    "run.ps1",
-                    "runtime.ps1",
-                    "preflight.ps1",
-                    "sources-build.ps1",
-                    "vm-lifecycle.ps1",
-                    "deployment.ps1",
-                    "acceptance.ps1",
-                    "evidence.ps1",
+                    "run.py",
+                    "runtime.py",
+                    "preflight.py",
+                    "sources_build.py",
+                    "vm_lifecycle.py",
+                    "deployment.py",
+                    "acceptance.py",
+                    "evidence.py",
                 ):
                     self.assertIn(module, text)
                 for target in ("verify", "tests", "build CONFIG=Release"):

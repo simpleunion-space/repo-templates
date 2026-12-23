@@ -12,4 +12,4 @@ lang: ru
 
 Команда `make -f make/Makefile tests` применяет минимальные пороги через внутренний `check_root_coverage.py`.
 
-[English version](../root-coverage_EN/)
+[English version](root-coverage_EN.md)

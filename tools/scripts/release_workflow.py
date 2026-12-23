@@ -21,7 +21,7 @@ from uuid import uuid4
 from tools.build_catalog import local_snapshot_path, selection_paths
 from tools.generators.manifest import version
 from tools.generators.release import git
-from tools.scripts.build_output import lock_build, staged_build
+from tools.scripts.build_output import lock_build, recover_outputs, staged_build
 from tools.scripts.ci_checks import local_release_checks
 from tools.scripts.release_config import (
     HOSTS,
@@ -36,6 +36,7 @@ from tools.scripts.release_pages import read_site, validate_site
 from tools.scripts.release_publish import (
     RELEASE_HOSTS,
     ApiError,
+    complete_release,
     preflight,
     publish,
     verify_published,
@@ -47,6 +48,7 @@ ARCHIVE_FORMAT_FILE = "tools/docker/release-archive.version"
 LEGACY_INVENTORY_NAME = "tools/catalog-files.txt"
 LEGACY_INVENTORY_HEADER = "# repo-template snapshot inventory v1"
 PREPARATION = "preparation.json"
+PREPARATION_SCHEMA = 2
 
 
 def release_version(tag):
@@ -89,7 +91,7 @@ def archive_format(root, ref):
     if not git(root, "ls-tree", "--name-only", ref, "--", ARCHIVE_FORMAT_FILE).strip():
         return 1
     marker = git(root, "show", f"{ref}:{ARCHIVE_FORMAT_FILE}").strip()
-    if marker not in {b"2", b"3"}:
+    if marker not in {b"2", b"3", b"4"}:
         raise ValueError("Unsupported public release archive format")
     return int(marker)
 
@@ -100,23 +102,37 @@ def public_paths(root, ref):
     return set(selection_paths(data.decode("utf-8").split("\0")[:-1], strict=True))
 
 
-def archive_files(package, archive_root):
-    """Read the inventory of regular files beneath the expected archive root."""
-    files = {}
-    seen = set()
+def archive_members(package, archive_root):
+    """Validate the complete path tree, including directories and file types."""
+    members = {}
     for member in package.getmembers():
         path = portable_path(member.name, allow_tokens=True)
         if path.parts[0] != archive_root:
             raise ValueError(f"Unexpected public release archive root: {member.name}")
-        if path.as_posix().casefold() in seen:
+        key = path.as_posix().casefold()
+        if key in members:
             raise ValueError(f"Duplicate entry in the public release archive: {member.name}")
-        seen.add(path.as_posix().casefold())
-        if member.isdir():
-            continue
-        if len(path.parts) < 2 or not member.isfile():
+        if not member.isdir() and (len(path.parts) < 2 or not member.isfile()):
             raise ValueError(f"Invalid entry in the public release archive: {member.name}")
-        files[path.relative_to(archive_root).as_posix()] = member
-    return files
+        members[key] = (path, member)
+    for path, _ in members.values():
+        if len(path.parts) == 1:
+            continue
+        for parent in path.parents:
+            if not parent.parts:
+                break
+            found = members.get(parent.as_posix().casefold())
+            if found is not None and (found[0] != parent or not found[1].isdir()):
+                raise ValueError(f"Invalid archive parent: {parent}")
+    return {path.as_posix(): member for path, member in members.values()}
+
+
+def archive_files(package, archive_root):
+    return {
+        name.removeprefix(archive_root + "/"): member
+        for name, member in archive_members(package, archive_root).items()
+        if member.isfile()
+    }
 
 
 def archive_entry(package, files, name):
@@ -153,7 +169,7 @@ def validate_inventory(files, expected):
         raise ValueError(f"Public release inventory differs: missing={missing}, extra={extra}")
 
 
-def normalize_tar(source, destination, archive_root, expected):
+def normalize_tar(source, destination, archive_root, expected, *, standard_modes=False):
     """Require the declared files and write portable tar metadata."""
     with tarfile.open(source, "r:") as original:
         files = archive_files(original, archive_root)
@@ -163,6 +179,8 @@ def normalize_tar(source, destination, archive_root, expected):
         with tarfile.open(fileobj=destination, mode="w|", format=tarfile.PAX_FORMAT) as release:
             for member in original.getmembers():
                 member.mtime = 0
+                if standard_modes:
+                    member.mode = 0o755 if member.isdir() or member.mode & 0o111 else 0o644
                 member.pax_headers = {
                     key: value
                     for key, value in member.pax_headers.items()
@@ -181,7 +199,7 @@ def archive(root, tag, ref):
     name = artifact_name(tag)
     archive_root = name.removesuffix(".tar.gz")
     format_version = archive_format(root, ref)
-    expected = public_paths(root, ref) if format_version == 3 else None
+    expected = public_paths(root, ref) if format_version >= 3 else None
     with tempfile.TemporaryDirectory(prefix="archive-", dir=output) as temporary:
         scratch = Path(temporary)
         source_tar = scratch / "source.tar"
@@ -203,7 +221,9 @@ def archive(root, tag, ref):
             gzip.GzipFile(filename="", fileobj=destination, mode="wb", mtime=0) as stream,
         ):
             if format_version >= 2:
-                normalize_tar(source_tar, stream, archive_root, expected)
+                normalize_tar(
+                    source_tar, stream, archive_root, expected, standard_modes=format_version >= 4
+                )
             else:
                 with source_tar.open("rb") as original:
                     shutil.copyfileobj(original, stream)
@@ -231,7 +251,7 @@ def release_archive(root, tag, payload=None, *, ref=None):
             validate_inventory(files, legacy_inventory(inventory))
             if inventory != git(root, "show", f"{ref}:{LEGACY_INVENTORY_NAME}"):
                 raise ValueError("Public release inventory differs from the tagged inventory")
-        elif format_version == 3:
+        elif format_version >= 3:
             validate_inventory(files, public_paths(root, ref))
         # Consume the gzip trailer, even when tar parsing stopped before the end.
         while decoded.read(1024 * 1024):
@@ -240,14 +260,18 @@ def release_archive(root, tag, payload=None, *, ref=None):
 
 
 def archive_contents(package, archive_root):
-    files = archive_files(package, archive_root)
-    return {
-        name: (member.mode, archive_entry(package, files, name)) for name, member in files.items()
-    }
+    result = {}
+    for name, member in archive_members(package, archive_root).items():
+        if member.isdir():
+            result[name] = ("directory", b"")
+        else:
+            with package.extractfile(member) as stream:
+                result[name] = ("file", stream.read())
+    return result
 
 
 def verify_prepared_archive(root, tag, ref, payload):
-    """Compare reviewed file contents and modes with the source version."""
+    """Compare reviewed paths, types and file contents with the source version."""
     release_archive(root, tag, payload, ref=ref)
     archive_root = artifact_name(tag).removesuffix(".tar.gz")
     raw = git(
@@ -270,20 +294,16 @@ def verify_prepared_archive(root, tag, ref, payload):
 
 
 def tar_tree(payload):
-    """Read the portable tree, including directories and UNIX permission bits."""
+    """Read the portable tree and retain standard UNIX modes for ZIP creation."""
     archive_root = payload.name.removesuffix(".tar.gz")
     with tarfile.open(payload) as package:
-        files = archive_files(package, archive_root)
-        tree = {
-            f"{archive_root}/{name}": (
-                stat.S_IFREG | member.mode,
-                archive_entry(package, files, name),
-            )
-            for name, member in files.items()
-        }
-        for member in package.getmembers():
+        tree = {}
+        for name, member in archive_members(package, archive_root).items():
             if member.isdir():
-                tree[member.name] = (stat.S_IFDIR | member.mode, b"")
+                tree[name] = (stat.S_IFDIR | member.mode, b"")
+            else:
+                with package.extractfile(member) as stream:
+                    tree[name] = (stat.S_IFREG | member.mode, stream.read())
     return tree
 
 
@@ -321,7 +341,11 @@ def verify_release_zip(payload, contents):
                 raise ValueError(f"Invalid entry in the public ZIP archive: {name}")
             seen.add(name.casefold())
             tree[name] = (mode, package.read(member))
-    if tree != tar_tree(payload):
+
+    def content_tree(entries):
+        return {name: (stat.S_IFMT(mode), data) for name, (mode, data) in entries.items()}
+
+    if content_tree(tree) != content_tree(tar_tree(payload)):
         raise ValueError("Prepared ZIP contents differ from the TAR.GZ archive")
 
 
@@ -340,7 +364,7 @@ def output_path(root, tag):
 
 
 def publication_lock(root):
-    folder = checked_path(root, (".tmp", "publication"))
+    folder = checked_path(root, ("builds", "publication"))
     folder.mkdir(parents=True, exist_ok=True)
     return lock_build(folder / "publication.lock")
 
@@ -381,33 +405,76 @@ def write_report(report, task, tag, status, rows, work):
 
 
 def copy_evidence(checkout, report):
+    reports = checked_path(checkout, ("reports",))
+    for file in reports.rglob("report.md"):
+        relative = file.relative_to(reports)
+        checked = checked_path(reports, relative.parts)
+        if not stat.S_ISREG(checked.lstat().st_mode):
+            raise ValueError(f"Invalid check report: {relative.as_posix()}")
+        target = report.parent / "checks" / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(checked, target)
+
+
+def record_failure(report, task, tag, rows, work):
+    """Keep the original failure when even the report cannot be written."""
     try:
-        for file in (checkout / "reports").rglob("report.md"):
-            target = report.parent / "checks" / file.relative_to(checkout / "reports")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(file, target)
+        write_report(report, task, tag, "FAIL", rows, work)
     except OSError as error:
-        print(
-            f"Could not copy check reports; evidence remains in {checkout / 'reports'}: {error}",
-            file=sys.stderr,
-        )
+        print(f"Could not record failure in {report}: {error}", file=sys.stderr)
+
+
+def reference_path(root, tag, receipt):
+    run = receipt["run"]
+    if receipt.get("schemaVersion") == PREPARATION_SCHEMA:
+        return checked_path(root, ("builds", "publication", "reviewed", tag, run))
+    if "schemaVersion" in receipt:
+        raise ValueError("Unsupported preparation record format")
+    return checked_path(root, (".tmp", "publication", run, "prepared"))
+
+
+def recover_prepared_output(root, tag):
+    output = output_path(root, tag)
+    if output.parent.is_dir():
+        work = output.with_name(f".{output.name}.build")
+        if os.path.lexists(work):
+            with lock_build(work.with_suffix(work.suffix + ".lock")):
+                recover_outputs(work, {"artifact": output})
+    return output
 
 
 def save_prepared_materials(root, tag, work, report, files, rows):
-    files[PREPARATION] = (json.dumps({"tag": tag, "run": work.name}, indent=2) + "\n").encode(
-        "utf-8"
-    )
-    reference = work / "prepared"
-    reference.mkdir()
+    receipt = {"schemaVersion": PREPARATION_SCHEMA, "tag": tag, "run": work.name}
+    files[PREPARATION] = (json.dumps(receipt, indent=2) + "\n").encode("utf-8")
+    reference = reference_path(root, tag, receipt)
+    reference.mkdir(parents=True)
     write_tree(reference, files)
     destination = output_path(root, tag)
     destination.parent.mkdir(parents=True, exist_ok=True)
+    with staged_build(destination) as staging:
+        write_tree(staging, files)
+    # The receipt is now installed and the replacement journal is cleared.
     write_report(
         report, "Prepare release", tag, "PASS", [*rows, ("Save reviewed materials", "PASS")], work
     )
-    with staged_build(destination) as staging:
-        write_tree(staging, files)
     print(f"Review prepared release: {destination}")
+
+
+def check_changelogs(checkout, tag):
+    release = release_version(tag)
+    for suffix in ("", "_EN"):
+        name = f"CHANGELOG{suffix}.md"
+        original = (checkout / name).read_text(encoding="utf-8")
+        page = (checkout / "docs" / f"changelog{suffix}.md").read_text(encoding="utf-8")
+        heading = re.search(r"(?m)^## (.+)$", original)
+        if (
+            not heading
+            or heading.group(1).strip() != release
+            or original.strip() != page.split("---", 2)[-1].strip()
+        ):
+            raise ValueError(
+                f"{name} and its site page must start with release {release} and agree"
+            )
 
 
 def prepare(root, environment):
@@ -417,6 +484,10 @@ def prepare(root, environment):
     if git(root, "status", "--porcelain", "--untracked-files=normal").strip():
         raise ValueError("Commit the catalog changes before preparing a release")
     tag = "v" + version(git(root, "show", "HEAD:VERSION").decode().strip())
+    if git(root, "tag", "--list", tag).strip():
+        raise ValueError(
+            f"Release tag {tag} already exists; use release-prepare TAG={tag} to review or supplement it"
+        )
     _, work, report = publication_run(root)
     checkout = work / "source"
     rows = []
@@ -426,6 +497,7 @@ def prepare(root, environment):
         git(root, "clone", "--quiet", "--no-hardlinks", "--no-checkout", str(root), str(checkout))
         git(checkout, "checkout", "--quiet", "--detach", "HEAD")
         verify_version(checkout, tag, "HEAD")
+        check_changelogs(checkout, tag)
         rows.append((stage, "PASS"))
         stage = "Local catalog and profile checks"
         env = without_publication_credentials(environment)
@@ -433,6 +505,8 @@ def prepare(root, environment):
         env["COMPOSE_DISABLE_ENV_FILE"] = "1"
         env["TEMPLATE_SITE_BASEURL"] = "/repo-templates"
         local_release_checks(checkout, env)
+        if git(checkout, "status", "--porcelain", "--untracked-files=normal").strip():
+            raise ValueError("Release checks changed the checked-out source")
         rows.append((stage, "PASS"))
         stage = "Prepare reviewed archives and site"
         archive(checkout, tag, "HEAD")
@@ -453,8 +527,11 @@ def prepare(root, environment):
     finally:
         if status != "PASS":
             rows.append((stage, "FAIL"))
-            copy_evidence(checkout, report)
-            write_report(report, "Prepare release", tag, status, rows, work)
+            try:
+                copy_evidence(checkout, report)
+            except (OSError, ValueError) as error:
+                print(f"Could not copy check evidence: {error}", file=sys.stderr)
+            record_failure(report, "Prepare release", tag, rows, work)
     return tag
 
 
@@ -475,28 +552,34 @@ def prepare_existing(root, tag):
 
         stage = "Verify or prepare ZIP archive"
         name = zip_name(tag)
+        needs_new_reference = (
+            json.loads(files[PREPARATION]).get("schemaVersion") != PREPARATION_SCHEMA
+        )
         if name in files:
             verify_release_zip(payload, files[name])
             rows.append((stage, "PASS (already prepared)"))
-            write_report(report, "Prepare release", tag, "PASS", rows, work)
         else:
             files[name] = create_release_zip(payload)
             verify_release_zip(payload, files[name])
             rows.append((stage, "PASS"))
+            needs_new_reference = True
+        if needs_new_reference:
             stage = "Save reviewed materials"
             site = checked_path(output_path(root, tag), ("site",))
             if site.exists():
                 files.update({f"site/{name}": data for name, data in read_site(site).items()})
             save_prepared_materials(root, tag, work, report, files, rows)
+        else:
+            write_report(report, "Prepare release", tag, "PASS", rows, work)
         status = "PASS"
     finally:
         if status != "PASS":
-            write_report(report, "Prepare release", tag, status, [*rows, (stage, "FAIL")], work)
+            record_failure(report, "Prepare release", tag, [*rows, (stage, "FAIL")], work)
     return tag
 
 
 def reviewed_materials(root, tag):
-    files = read_release_files(output_path(root, tag), tag)
+    files = read_release_files(recover_prepared_output(root, tag), tag)
     try:
         receipt = json.loads(files[PREPARATION])
         run = receipt["run"]
@@ -504,7 +587,7 @@ def reviewed_materials(root, tag):
             raise ValueError("The preparation record does not match the requested release")
     except (KeyError, TypeError, json.JSONDecodeError) as error:
         raise ValueError("Invalid preparation record") from error
-    reference = checked_path(root, (".tmp", "publication", run, "prepared"))
+    reference = reference_path(root, tag, receipt)
     evidence = checked_path(root, ("reports", "publication", run, "report.md"))
     if (
         not evidence.is_file()
@@ -549,11 +632,14 @@ def api_environment(values):
 
 def publish_prepared(root, tag, environment):
     release_version(tag)
+    check = environment.get("RELEASE_CHECK", "")
+    if check not in {"", "0", "1"}:
+        raise ValueError("CHECK must be 0 or 1")
+    check_only = check == "1"
+    task = "Check release publication" if check_only else "Publish release"
     _, work, report = publication_run(root)
     rows = []
     stage = "Validate reviewed release"
-    status = "FAIL"
-    failure = "FAIL"
     try:
         ref = source(root, tag)
         files = reviewed_materials(root, tag)
@@ -570,36 +656,71 @@ def publish_prepared(root, tag, environment):
         payloads = tuple(materials / name for name in archive_names(tag))
         rows.append((stage, "PASS"))
 
-        stage = "Check publication destinations, credentials and remote tags"
+        stage = "Read publication destinations and credentials"
         tokens = credentials(root, environment)
         remote = work / "remote"
         remote.mkdir()
         git(remote, "init", "--quiet", "--template=")
         repositories = {host: repository_for_remote(root, host) for host in RELEASE_HOSTS}
-        for host, repository in repositories.items():
-            verify_remote_tag(host, repository, tag, remote, payload)
+        rows.append((stage, "PASS"))
+
+        def check_tag(host):
+            verify_remote_tag(host, repositories[host], tag, remote, payload)
+
         values = {**tokens, **{HOSTS[host][2]: repo for host, repo in repositories.items()}}
         with api_environment(values):
             for host in RELEASE_HOSTS:
-                preflight(host, tag)
-            rows.append((stage, "PASS"))
-            for host in RELEASE_HOSTS:
-                stage = f"Publish release on {host}"
-                publish(host, tag, payloads)
+                stage = f"Verify remote tag on {host}"
+                check_tag(host)
                 rows.append((stage, "PASS"))
+            # Both read-only checks must finish before the first API mutation.
             for host in RELEASE_HOSTS:
-                for file in payloads:
-                    stage = f"Verify {file.name} on {host}"
-                    method = verify_published(host, tag, file)
-                    rows.append((stage, f"PASS ({method})"))
-        status = "PASS"
-    except ApiError as error:
-        failure = f"FAIL ({error})"
+                stage = f"Inspect release and existing archives on {host}"
+                missing = preflight(host, tag, payloads)
+                result = (
+                    f"PASS (missing: {', '.join(missing)})"
+                    if missing
+                    else "PASS (archives already present)"
+                )
+                rows.append((stage, result))
+            if not check_only:
+                staged = {}
+                for host in RELEASE_HOSTS:
+                    stage = f"Prepare release attachments on {host}"
+                    staged[host] = publish(
+                        host,
+                        tag,
+                        payloads,
+                        check_tag=lambda host=host: check_tag(host),
+                        finalize=False,
+                    )
+                    rows.append((stage, "PASS"))
+                for host in RELEASE_HOSTS:
+                    stage = f"Publish verified release on {host}"
+                    complete_release(staged[host], payloads, lambda host=host: check_tag(host))
+                    rows.append((stage, "PASS"))
+                for host in RELEASE_HOSTS:
+                    stage = f"Recheck published version on {host}"
+                    check_tag(host)
+                    rows.append((stage, "PASS"))
+                    for file in payloads:
+                        stage = f"Verify {file.name} on {host}"
+                        method = verify_published(host, tag, file)
+                        rows.append((stage, f"PASS ({method})"))
+    except BaseException as error:
+        if isinstance(error, ApiError):
+            reason = f"HTTP {error.status}" + (f", {error.code}" if error.code else "")
+        else:
+            reason = type(error).__name__
+        record_failure(report, task, tag, [*rows, (stage, f"FAIL ({reason})")], work)
         raise
-    finally:
-        if status != "PASS":
-            rows.append((stage, failure))
-        write_report(report, "Publish release", tag, status, rows, work)
+    try:
+        write_report(report, task, tag, "PASS", rows, work)
+    except OSError as error:
+        print(
+            f"{task} completed successfully, but writing the local report failed: {error}",
+            file=sys.stderr,
+        )
 
 
 def main():
@@ -621,6 +742,7 @@ def main():
         TypeError,
         KeyError,
         subprocess.CalledProcessError,
+        subprocess.TimeoutExpired,
         tarfile.TarError,
         zipfile.BadZipFile,
     ) as error:

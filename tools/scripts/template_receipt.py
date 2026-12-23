@@ -3,9 +3,9 @@
 import re
 
 if __package__:
-    from .template_paths import managed_path
+    from .template_paths import managed_path, portable_path
 else:
-    from template_paths import managed_path
+    from template_paths import managed_path, portable_path
 
 SEMVER = re.compile(
     r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
@@ -24,6 +24,52 @@ VERSION_PROFILES = {
     "UnityVersion": {"net-unity"},
 }
 NAME_PROFILES = {"apiappName": "net-apiapp", "workerappName": "net-workerapp"}
+PROFILE_PARENTS = {
+    "net": "base",
+    "net-library": "net",
+    "net-cliapp": "net",
+    "net-apiapp": "net",
+    "net-webapp": "net",
+    "net-workerapp": "net",
+    "net-desktopapp": "net",
+    "net-unity": "net",
+    "python": "base",
+    "python-library": "python",
+    "python-cliapp": "python",
+    "python-apiapp": "python",
+    "python-webapp": "python",
+    "python-workerapp": "python",
+    "mkdocs-site": "base",
+    "roadmap": "base",
+    "iac-base": "base",
+    "ansible": "iac-base",
+    "salt": "iac-base",
+}
+BASE_DIRECTORIES = ("src", "make", "tests", "tools", "docs")
+BASE_FILES = (
+    "README.md",
+    "AGENTS.md",
+    "CODESTYLE.md",
+    ".dockerignore",
+    ".editorconfig",
+    ".gitattributes",
+    ".gitignore",
+    "templates.json",
+    "make/Makefile",
+    "make/common.mk",
+    "tools/scripts/run_compose.py",
+    "tools/scripts/verify.py",
+    "tools/scripts/verify_template.py",
+    "tools/scripts/tests.py",
+    "tools/docker/Dockerfile",
+    "tools/docker/verify.yaml",
+    "tools/docker/tests.yaml",
+)
+CURRENT_BASE_FILES = (
+    "tools/scripts/template_receipt.py",
+    "tools/scripts/template_paths.py",
+    "tools/scripts/run_unit_tests.py",
+)
 TOKEN_NAMES = frozenset(
     {
         "APIAPP_NAME",
@@ -82,6 +128,74 @@ def text_field(value, pattern, label):
     if not isinstance(value, str) or not pattern.fullmatch(value):
         raise ValueError(f"Invalid templates.json field: {label}")
     return value
+
+
+def validate_effective_versions(versions, profiles, *, legacy=False):
+    """Use the version rules supported by the selected release and profile branch."""
+    if "net" in profiles:
+        framework = versions["TargetFramework"]
+        sdk = versions["DotnetSdkVersion"]
+        if framework != "net10.0":
+            raise ValueError(
+                f"Unsupported TARGET_FRAMEWORK: {framework!r}; templates target net10.0"
+            )
+        if not re.fullmatch(r"10\.0\.[1-9][0-9]{2}", sdk):
+            raise ValueError(f"Incompatible DOTNET_SDK_VERSION: {sdk!r}; select a .NET 10.0 SDK")
+    if profiles & {"python", "mkdocs-site"}:
+        pattern = r"3\.[0-9]+(?:\.[0-9]+)?" if legacy else r"3\.(?:12|13)(?:\.(?:0|[1-9][0-9]*))?"
+        if not re.fullmatch(pattern, versions["PythonVersion"]):
+            raise ValueError("Unsupported PYTHON_VERSION; use Python 3.12 or 3.13")
+    if (
+        "net-unity" in profiles
+        and not legacy
+        and not re.fullmatch(r"[0-9]{4}\.[0-9]+\.[0-9]+[abfp][0-9]+", versions["UnityVersion"])
+    ):
+        raise ValueError("Invalid UNITY_VERSION; use a Unity Editor version such as 6000.3.28f1")
+
+
+def expected_profiles(generation):
+    """Reconstruct inherited profiles from the selected generation mode."""
+    named = generation["mode"] == "components"
+    selected = (
+        [entry["profile"] for entry in generation["components"]]
+        if named
+        else generation["profiles"]
+    )
+    branches = {
+        profile.split("-", 1)[0] if profile.startswith(("net-", "python-")) else profile
+        for profile in selected
+    }
+    if named and (
+        len(branches) != 1
+        or not branches <= {"net", "python"}
+        or any(PROFILE_PARENTS.get(profile) not in {"net", "python"} for profile in selected)
+    ):
+        raise ValueError("Named components must belong to one supported component branch")
+    if (
+        not named
+        and len(selected) > 1
+        and (len(branches) != 1 or not branches <= {"net", "python"})
+    ):
+        raise ValueError("Selected profiles are incompatible")
+    profiles = {"base"}
+    for profile in selected:
+        while profile != "base":
+            if profile not in PROFILE_PARENTS:
+                raise ValueError(f"Unknown template profile: {profile}")
+            profiles.add(profile)
+            profile = PROFILE_PARENTS[profile]
+    return profiles
+
+
+def minimum_contract(generation, legacy, profiles=()):
+    files = (*BASE_FILES, f"{generation['name']}.code-workspace")
+    if not legacy:
+        files += CURRENT_BASE_FILES
+    directories = dict.fromkeys(BASE_DIRECTORIES, "directory")
+    if legacy and "ansible" in profiles:
+        # The 1.0.x Ansible overlay made docs optional. Preserve replay of that contract.
+        directories.pop("docs")
+    return {**directories, **dict.fromkeys(files, "file")}
 
 
 def compact_generation(generation, profiles):
@@ -159,18 +273,37 @@ def normalized_receipt(receipt):
         versions.add(version(entry["version"]))
     if "base" not in profiles or len(versions) != 1:
         raise ValueError("templates.json must name base and one catalog release")
+    (release,) = versions
+    release_numbers = tuple(int(part) for part in SEMVER.fullmatch(release).groups()[:3])
+    legacy = release_numbers < (1, 1, 0)
     generation = compact_generation(receipt["generation"], profiles)
+    if expected_profiles(generation) != profiles:
+        raise ValueError("templates disagrees with the selected profiles and their parents")
+    if release_numbers >= (1, 1, 2) and receipt["generation"] != generation:
+        raise ValueError("generation contains settings unrelated to the selected profiles")
+    validate_effective_versions(generation.get("versions", {}), profiles, legacy=legacy)
     contract = receipt["contract"]
     fields(contract, "contract", {"pathRequirements"})
     requirements = contract["pathRequirements"]
     if not isinstance(requirements, list) or not requirements:
         raise ValueError("contract.pathRequirements must be a nonempty list")
+    required = {}
+    seen = set()
     for row in requirements:
         fields(row, "contract.pathRequirements", {"path", "kind", "status"})
         if not isinstance(row["path"], str) or row["kind"] not in ("file", "directory"):
             raise ValueError(f"Invalid path requirement: {row!r}")
         if row["status"] not in ("required", "optional"):
             raise ValueError(f"Invalid path requirement: {row!r}")
+        path = portable_path(row["path"]).as_posix()
+        if path.casefold() in seen:
+            raise ValueError(f"Duplicate path requirement: {path}")
+        seen.add(path.casefold())
+        if row["status"] == "required":
+            required[path] = row["kind"]
+    for path, kind in minimum_contract(generation, legacy, profiles).items():
+        if required.get(path) != kind:
+            raise ValueError(f"Missing required base path requirement: {path} ({kind})")
     if "managedPaths" in receipt:
         paths = receipt["managedPaths"]
         if not isinstance(paths, list):

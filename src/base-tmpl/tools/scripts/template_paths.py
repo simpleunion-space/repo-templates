@@ -25,10 +25,16 @@ LOCAL_DIRECTORIES = frozenset(
         "node_modules",
     }
 )
-LOCAL_FILES = frozenset({".ds_store", "desktop.ini", "thumbs.db"})
+LOCAL_FILES = frozenset({".ds_store", "desktop.ini", "thumbs.db", ".netrc", "_netrc", ".npmrc"})
+ROOT_OUTPUT_DIRECTORIES = frozenset({"build", "builds", "reports"})
+UNITY_CACHE_DIRECTORIES = frozenset(
+    {"build", "builds", "library", "logs", "memorycaptures", "temp", "usersettings"}
+)
 LOCAL_SUFFIXES = (
     ".bak",
     ".key",
+    ".jks",
+    ".keystore",
     ".log",
     ".p12",
     ".pem",
@@ -40,22 +46,48 @@ LOCAL_SUFFIXES = (
     ".ulf",
 )
 RESERVED_SEGMENT = re.compile(
-    r"(?:aux|con|nul|prn|com[1-9¹²³]|lpt[1-9¹²³])(?:\..*)?", re.IGNORECASE
+    r"(?:aux|con|nul|prn|com[1-9В№ВІВі]|lpt[1-9В№ВІВі])(?:\..*)?", re.IGNORECASE
 )
 
 
 def local_path(path: PurePosixPath) -> bool:
     """Keep local settings, secret files and transient state out of template inputs."""
-    for part in path.parts:
+    for index, part in enumerate(path.parts):
         name = part.casefold()
+        parent = path.parts[index - 1].casefold() if index else ""
         if (
             name in LOCAL_FILES
             or name in LOCAL_DIRECTORIES
-            or ((name == ".env" or name.startswith(".env.")) and part != ".env.example")
+            or (name.startswith(".env") and (part != ".env.example" or index < len(path.parts) - 1))
+            or (parent == ".aws" and name == "credentials")
+            or (parent == ".ssh" and name.startswith("id_") and not name.endswith(".pub"))
             or name.endswith(LOCAL_SUFFIXES)
         ):
             return True
     return False
+
+
+def profile_output_path(path, profile=None):
+    """Exclude actual output roots while allowing those names in unrelated source paths."""
+    parts = tuple(part.casefold() for part in path.parts)
+    if not parts:
+        return False
+    if parts[0] in ROOT_OUTPUT_DIRECTORIES:
+        return True
+    if len(parts) < 3:
+        return False
+    if (
+        profile
+        and (profile == "net" or profile.startswith("net-"))
+        and parts[0] in {"src", "tests"}
+        and parts[2] in {"bin", "obj"}
+    ):
+        return True
+    return (
+        profile == "net-unity"
+        and parts[:2] == ("src", "{{prj_name}}")
+        and parts[2] in UNITY_CACHE_DIRECTORIES
+    )
 
 
 def portable_path(value, *, allow_tokens=False):

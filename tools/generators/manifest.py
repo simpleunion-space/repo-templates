@@ -32,23 +32,7 @@ def validate_versions(versions, profiles):
         for value in versions.values()
     ):
         raise ValueError("Invalid version options")
-    if "net" in profiles:
-        framework = versions["TargetFramework"]
-        sdk = versions["DotnetSdkVersion"]
-        if framework != "net10.0":
-            raise ValueError(
-                f"Unsupported TARGET_FRAMEWORK: {framework!r}; templates target net10.0"
-            )
-        if not re.fullmatch(r"10\.0\.[1-9][0-9]{2}", sdk):
-            raise ValueError(f"Incompatible DOTNET_SDK_VERSION: {sdk!r}; select a .NET 10.0 SDK")
-    if profiles & {"python", "mkdocs-site"} and not re.fullmatch(
-        r"3\.(?:12|13)(?:\.(?:0|[1-9][0-9]*))?", versions["PythonVersion"]
-    ):
-        raise ValueError("Unsupported PYTHON_VERSION; use Python 3.12 or 3.13")
-    if "net-unity" in profiles and not re.fullmatch(
-        r"[0-9]{4}\.[0-9]+\.[0-9]+[abfp][0-9]+", versions["UnityVersion"]
-    ):
-        raise ValueError("Invalid UNITY_VERSION; use a Unity Editor version such as 6000.3.28f1")
+    template_receipt.validate_effective_versions(versions, profiles)
 
 
 def catalog_version(catalog):
@@ -72,13 +56,15 @@ def profile_ids(catalog, selected):
 
 def metadata(release, generation, profiles, *, requirements, source="working-tree"):
     profiles = set(profiles)
-    return {
+    receipt = {
         "schemaVersion": 1,
         "source": source,
         "templates": [{"profile": profile, "version": release} for profile in sorted(profiles)],
         "generation": template_receipt.compact_generation(generation, profiles),
         "contract": {"pathRequirements": requirements},
     }
+    template_receipt.normalized_receipt(receipt)
+    return receipt
 
 
 def write_manifest(root, value):

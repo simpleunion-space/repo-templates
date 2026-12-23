@@ -15,6 +15,7 @@ HOSTS = {
 TOKEN_KEYS = tuple(settings[1] for settings in HOSTS.values())
 MAKE_ENV = ("MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS", "GNUMAKEFLAGS")
 ENV_FILE = "PUBLISH_ENV_FILE"
+GIT_TIMEOUT = 120
 
 
 def repository_name(url, host):
@@ -84,23 +85,26 @@ def public_git(root, *arguments):
         GIT_NO_LAZY_FETCH="1",
         GIT_OPTIONAL_LOCKS="0",
     )
-    return subprocess.run(
-        [
-            "git",
-            "-C",
-            str(root),
-            "-c",
-            "credential.helper=",
-            "-c",
-            "http.followRedirects=false",
-            "-c",
-            "http.sslVerify=true",
-            *arguments,
-        ],
-        env=env,
-        capture_output=True,
-        check=False,
-    )
+    command = [
+        "git",
+        "-C",
+        str(root),
+        "-c",
+        "credential.helper=",
+        "-c",
+        "http.followRedirects=false",
+        "-c",
+        "http.sslVerify=true",
+        *arguments,
+    ]
+    for attempt in range(2):
+        try:
+            return subprocess.run(
+                command, env=env, capture_output=True, check=False, timeout=GIT_TIMEOUT
+            )
+        except subprocess.TimeoutExpired:
+            if attempt == 1:
+                raise ValueError(f"Git HTTPS {arguments[0]} timed out") from None
 
 
 def unity_env_file(root, environment):
@@ -121,6 +125,8 @@ def credentials(root, environment):
             key, equals, value = line.partition("=")
             key = key.strip()
             if equals and key in TOKEN_KEYS:
+                if key in values:
+                    raise ValueError(f"Duplicate publication credential {key} in {path}")
                 value = value.strip()
                 if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
                     value = value[1:-1]
@@ -138,6 +144,8 @@ def without_publication_credentials(environment):
         ENV_FILE,
         "GITHUB_TOKEN",
         "REPO_RELEASE_TOKEN",
+        "UNITY_SERVICE_ACCOUNT_ID",
+        "UNITY_SERVICE_ACCOUNT_SECRET",
     )
     return {
         key: value

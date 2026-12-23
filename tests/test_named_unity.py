@@ -41,6 +41,9 @@ assert not (project / "Builds").exists()
 assert (project / "Assets/Library/fixture.txt").is_file()
 (project / "editor-wrote-here").touch()
 mode = os.getenv("STUB_RESULT", "pass")
+if mode == "timeout":
+    print(secret, flush=True)
+    time.sleep(30)
 if args[0] == "build":
     assert "--args=-nographics" not in args
     assert "--no-provenance" in args
@@ -220,6 +223,17 @@ class UnityComponentsTest(unittest.TestCase):
                     )
                     self.assertNotEqual(verify.returncode, 0)
                     file.write_bytes(original)
+            version = output / "src/Demo/ProjectSettings/ProjectVersion.txt"
+            original = version.read_bytes()
+            version.write_text("m_EditorVersion: 6000.3.1f1\n", encoding="utf-8")
+            verify = subprocess.run(
+                [sys.executable, "tools/scripts/verify-unity.py"],
+                cwd=output,
+                check=False,
+                capture_output=True,
+            )
+            self.assertIn(b"differs from templates.json", verify.stderr)
+            version.write_bytes(original)
             manifest = output / "src/Demo/Packages/manifest.json"
             original = manifest.read_bytes()
             package = output / "src/Demo/Local Package"
@@ -281,8 +295,19 @@ class UnityComponentsTest(unittest.TestCase):
             env.pop("UNITY_SERVICE_ACCOUNT_SECRET", None)
             shared = base / "Общие настройки Unity" / ".env"
 
-            def run(task, mode="pass", repository=output, *, race=None, version="1.0.1"):
+            def run(
+                task,
+                mode="pass",
+                repository=output,
+                *,
+                race=None,
+                version="1.0.1",
+                target="linux64",
+            ):
                 settings = {**env, "STUB_RESULT": mode, "STUB_CLI_VERSION": version}
+                settings["UNITY_BUILD_TARGET"] = target
+                if mode == "timeout":
+                    settings["UNITY_TASK_TIMEOUT"] = "1"
                 if repository == output:
                     settings["UNITY_ENV_FILE"] = str(shared)
                     settings["MAKEFLAGS"] = "UNITY_ENV_FILE=fixture"
@@ -308,6 +333,15 @@ class UnityComponentsTest(unittest.TestCase):
                     "UNITY_SERVICE_ACCOUNT_SECRET='fixture-secret<&>'\n",
                     encoding="utf-8-sig",
                 )
+            duplicate = shared.read_text(encoding="utf-8-sig")
+            shared.write_text(
+                duplicate + "UNITY_SERVICE_ACCOUNT_SECRET=duplicate-fixture\n", encoding="utf-8"
+            )
+            failed = run("tests")
+            self.assertNotEqual(0, failed.returncode)
+            self.assertIn("Duplicate Unity credential", failed.stderr)
+            self.assertNotIn("duplicate-fixture", failed.stderr)
+            shared.write_text(duplicate, encoding="utf-8-sig")
             for repository, project in ((unity_only, "Game"), (output, "Client"), (output, "Game")):
                 source = repository / "src" / project
                 (source / "Library").mkdir()
@@ -352,6 +386,20 @@ class UnityComponentsTest(unittest.TestCase):
                     self.assertEqual(
                         "pass", (output / "builds/Client/debug/linux64/Client.x86_64").read_text()
                     )
+
+            unknown = run("build", target="unsupported-target")
+            self.assertNotEqual(0, unknown.returncode)
+            self.assertIn("Unsupported UNITY_BUILD_TARGET", unknown.stderr)
+            prior_runs = set((output / ".tmp/unity-build").iterdir())
+            timed_out = run("build", "timeout")
+            self.assertNotEqual(0, timed_out.returncode)
+            self.assertIn("exceeded 1 seconds", timed_out.stderr)
+            (run_dir,) = set((output / ".tmp/unity-build").iterdir()) - prior_runs
+            log = (run_dir / "Client/cli.log").read_text(encoding="utf-8")
+            self.assertNotIn("fixture-secret", log)
+            self.assertEqual(
+                "pass", (output / "builds/Client/debug/linux64/Client.x86_64").read_text()
+            )
 
             for mode in (
                 "missing",
@@ -413,6 +461,67 @@ class UnityComponentsTest(unittest.TestCase):
             self.assertNotEqual(0, check.returncode)
             self.assertIn(b"Link or reparse point", check.stderr)
             self.assertEqual(b"", check.stdout)
+
+    def test_unity_requires_target_specific_player_artifacts(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+            output = Path(temporary) / "project"
+            generate_repository.build_tree(ROOT, ["net-unity"], "Demo", output, DEFAULT_VERSIONS)
+            script = """
+import sys
+import zipfile
+from pathlib import Path
+sys.path.insert(0, 'tools/scripts')
+from native_tasks import player_complete
+scratch = Path('.tmp/player-formats')
+scratch.mkdir(parents=True)
+for folder, platform, player, child in (
+    ('linux', 'linux64', 'Game.x86_64', 'Game_Data/globalgamemanagers'),
+    ('windows', 'standalonewindows64', 'Game.exe', 'Game_Data/globalgamemanagers'),
+):
+    directory = scratch / folder
+    directory.mkdir()
+    path = directory / player
+    path.write_bytes(b'player')
+    assert not player_complete(path, platform)
+    data = directory / child
+    data.parent.mkdir()
+    data.write_bytes(b'data')
+    assert player_complete(path, platform)
+
+app = scratch / 'Game.app'
+(app / 'Contents/MacOS').mkdir(parents=True)
+(app / 'Contents/MacOS/Game').write_bytes(b'player')
+assert not player_complete(app, 'standaloneosx')
+(app / 'Contents/Info.plist').write_bytes(b'metadata')
+assert player_complete(app, 'standaloneosx')
+
+apk = scratch / 'Game.apk'
+apk.write_bytes(b'not an apk')
+assert not player_complete(apk, 'android')
+with zipfile.ZipFile(apk, 'w') as package:
+    package.writestr('AndroidManifest.xml', b'manifest')
+assert player_complete(apk, 'android')
+
+site = scratch / 'webgl'
+(site / 'Build').mkdir(parents=True)
+(site / 'Build/WebGL.data').write_bytes(b'data')
+assert not player_complete(site, 'webgl')
+(site / 'index.html').write_bytes(b'html')
+assert player_complete(site, 'webgl')
+
+ios = scratch / 'ios'
+(ios / 'Unity-iPhone.xcodeproj').mkdir(parents=True)
+(ios / 'Unity-iPhone.xcodeproj/project.pbxproj').write_bytes(b'project')
+assert not player_complete(ios, 'ios')
+(ios / 'Data').mkdir()
+(ios / 'Data/Game.data').write_bytes(b'data')
+assert player_complete(ios, 'ios')
+assert not player_complete(apk, 'unknown')
+"""
+            result = subprocess.run(
+                [sys.executable, "-B", "-c", script], cwd=output, capture_output=True, check=False
+            )
+            self.assertEqual(0, result.returncode, result.stderr)
 
     def test_unity_staging_removes_long_editor_cache_paths(self):
         with tempfile.TemporaryDirectory(dir=ROOT / ".tmp", ignore_cleanup_errors=True) as tmp:

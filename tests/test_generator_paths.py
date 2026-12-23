@@ -2,6 +2,7 @@
 
 import errno
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -10,11 +11,11 @@ import tarfile
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from unittest import mock
 
 from tools.generators import generate_repository, named, release
-from tools.scripts import verify_template
+from tools.scripts import template_paths, verify_template
 
 ROOT = Path(__file__).resolve().parents[1] / ".tmp"
 
@@ -170,6 +171,19 @@ class StrictFilesystemTests(unittest.TestCase):
                 "nested/.ENV.local",
                 "nested/.env.example",
                 "nested/.env.hidden/data.txt",
+                "nested/.env-local",
+                "nested/.envrc",
+                "nested/.envProduction",
+                "nested/.aws/credentials",
+                "nested/.ssh/id_ed25519",
+                "nested/.ssh/id_ed25519.pub",
+                "nested/.npmrc",
+                "nested/sdk.jks",
+                "nested/sdk.keystore",
+                "docs/bin/guide.md",
+                "docs/obj/index.md",
+                "docs/builds/how-to.md",
+                "src/Component/bin/local.txt",
                 "nested/activation.UlF",
                 "nested/private.Key",
                 "nested/.tmp/data.txt",
@@ -178,13 +192,81 @@ class StrictFilesystemTests(unittest.TestCase):
                 path = overlay / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("{{PRJ_NAME}}\n", encoding="utf-8")
-            generate_repository.copy_overlay(overlay, output)
+            generate_repository.copy_overlay(overlay, output, profile="net-library")
             generate_repository.expand_tree(output, {"PRJ_NAME": "Demo"})
             files = sorted(
                 path.relative_to(output).as_posix() for path in output.rglob("*") if path.is_file()
             )
-            self.assertEqual(["nested/.env.example", "nested/source.py"], files)
+            self.assertEqual(
+                [
+                    "docs/bin/guide.md",
+                    "docs/builds/how-to.md",
+                    "docs/obj/index.md",
+                    "nested/.env.example",
+                    "nested/.ssh/id_ed25519.pub",
+                    "nested/source.py",
+                ],
+                files,
+            )
             self.assertEqual("Demo\n", (output / "nested/.env.example").read_text(encoding="utf-8"))
+
+    def test_secrets_and_generated_outputs_are_scoped_by_path(self):
+        for path in (
+            ".env-local",
+            "docs/.envrc",
+            "docs/.envProduction",
+            "nested/.netrc",
+            "nested/.aws/credentials",
+            "nested/.ssh/id_rsa",
+            "nested/signing.keystore",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(template_paths.local_path(PurePosixPath(path)))
+        for path in ("docs/.env.example", "docs/.aws/config", "docs/.ssh/id_rsa.pub"):
+            self.assertFalse(template_paths.local_path(PurePosixPath(path)))
+        for path in (
+            "src/Example/bin/local.txt",
+            "tests/Example/obj/local.txt",
+            "reports/output.md",
+        ):
+            self.assertTrue(template_paths.profile_output_path(PurePosixPath(path), "net"))
+        for path in ("docs/bin/guide.md", "src/Example/Data/bin/guide.md", "docs/reports/guide.md"):
+            self.assertFalse(template_paths.profile_output_path(PurePosixPath(path), "net"))
+
+    def test_replay_does_not_forward_known_credentials(self):
+        names = {
+            "UNITY_SERVICE_ACCOUNT_ID",
+            "UNITY_SERVICE_ACCOUNT_SECRET",
+            "GITHUB_TOKEN",
+            "REPO_RELEASE_TOKEN",
+            "GITHUB_API_TOKEN",
+            "GITVERSE_API_TOKEN",
+            "MAKEFLAGS",
+            "MAKEOVERRIDES",
+            "GIT_CONFIG_COUNT",
+        }
+        with mock.patch.dict(os.environ, dict.fromkeys(names, "fixture")):
+            self.assertFalse(names & release.child_environment().keys())
+
+    def test_generation_rejects_an_incomplete_contract_before_writing_receipt(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as temp:
+            catalog = Path(temp) / "catalog"
+            source = ROOT.parent / "src/base-tmpl"
+            base = catalog / "src/base-tmpl"
+            shutil.copytree(source, base)
+            (catalog / "VERSION").write_text("1.1.2\n", encoding="utf-8")
+            manifest = base / ".template/template.json"
+            payload = json.loads(manifest.read_text(encoding="utf-8"))
+            payload["pathRequirements"] = [
+                row for row in payload["pathRequirements"] if row["path"] != "docs"
+            ]
+            manifest.write_text(json.dumps(payload), encoding="utf-8")
+            destination = Path(temp) / "staged"
+            with self.assertRaisesRegex(ValueError, "Missing required base path requirement: docs"):
+                generate_repository.build_tree(
+                    catalog, ["base"], "Demo", destination, generate_repository.DEFAULT_VERSIONS
+                )
+            self.assertFalse((destination / "templates.json").exists())
 
     def test_template_contract_refuses_required_links_inside_the_project(self):
         with tempfile.TemporaryDirectory(dir=ROOT) as temp:

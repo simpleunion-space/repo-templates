@@ -66,7 +66,7 @@ def verify_local_package(source, name, reference):
         raise ValueError(f"Invalid Unity package path for {name}: {error}") from error
 
 
-def verify_project(project):
+def verify_project(project, *, expected_version=None):
     source = checked_path(Path.cwd(), ("src", project))
     manifest = checked_path(source, ("Packages", "manifest.json"))
     document = json.loads(manifest.read_text(encoding="utf-8"))
@@ -80,8 +80,11 @@ def verify_project(project):
         if reference.startswith("file:"):
             verify_local_package(source, name, reference)
     version = checked_path(source, ("ProjectSettings", "ProjectVersion.txt"))
-    if len(EDITOR_VERSION.findall(version.read_text(encoding="utf-8-sig"))) != 1:
+    versions = EDITOR_VERSION.findall(version.read_text(encoding="utf-8-sig"))
+    if len(versions) != 1:
         raise ValueError(f"Specify a valid m_EditorVersion in {version}.")
+    if expected_version is not None and versions[0] != expected_version:
+        raise ValueError(f"Unity Editor version in {version} differs from templates.json.")
     return project_settings(project)
 
 

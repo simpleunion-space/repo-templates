@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "repo-templates"
 dynamic = ["version", "optional-dependencies"]
 description = "Catalog build tooling for the SimpleUnion repository template catalog."
-readme = "README_EN.md"
+readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = []
 

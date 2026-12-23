@@ -137,13 +137,13 @@ def unresolved_paths(root, catalog, *, exclude=None):
             name
             for name in dirs
             if (prefix.parts or name.casefold() not in ignored_root)
-            and not local_path(PurePosixPath(name))
+            and not local_path(prefix / name)
             and (exclude is None or not exclude(prefix / name))
             and not is_link((directory / name).lstat())
         )
         for name in [*dirs, *sorted(files)]:
             path = directory / name
-            if local_path(PurePosixPath(name)) or (exclude is not None and exclude(prefix / name)):
+            if local_path(prefix / name) or (exclude is not None and exclude(prefix / name)):
                 continue
             if (catalog and "{{" in name) or TOKEN_BYTES.search(os.fsencode(name)):
                 found.append(path.relative_to(root).as_posix())

@@ -35,15 +35,20 @@ jobs to run directly. Mark supporting services with `io.repo-template.role: help
 and reference them through `depends_on`. Files without these labels keep the
 legacy selection of services that are not dependencies. Use
 `condition: service_completed_successfully` for one-shot dependencies.
-Runs with dependencies use a dedicated Compose project. Make checks dependency
-completion after each task and removes supporting containers after the run.
+Runs with dependencies use a dedicated Compose project. Make checks that
+required dependencies are present and in the required state after each task,
+including successful one-shot tasks and healthy services for
+`condition: service_healthy`. Supporting containers are removed after the run.
+`TEMPLATE_TASK_TIMEOUT` sets the timeout for one command in seconds (3600 by default).
 
 The base `tests` target discovers Python unittest modules under `tests/`,
 including nested directories. An empty suite with no test files produces a
 `SKIP` report with a reason. Test files with no collected cases or only skipped
-cases fail the check. Set `TESTS_COMPOSE_FILE` to use another test tool.
-Exit code 77 from a Compose task indicates a skip. The report lists any skipped
-tasks alongside the result of the remaining jobs.
+cases fail the check. The base test container can read source files and write
+to `.tmp/`. Set `TESTS_COMPOSE_FILE` to use another test tool.
+Exit code 77 from a Compose task indicates a skip. All `verify` tasks must pass.
+A full, justified skip is allowed for `build` and `tests`. Mixing passed and
+skipped tasks is an incomplete result.
 
 ## Environments
 

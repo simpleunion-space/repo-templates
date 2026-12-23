@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.2
+
+- Release preparation protects reviewed materials and keeps them under `builds/publication/` independently of `.tmp`. TAR.GZ and ZIP contain the same tree with normalized permissions.
+- `release-publish` checks both platforms before uploading. `CHECK=1` runs read-only diagnostics. Retries add missing archives and compare existing published ones. Releases are published to GitHub and GitVerse.
+- Generation, autonomous verification, and updates use consistent local-file rules, profile parameters, and operation recovery. Historical release support is preserved.
+- Refined profile matrix status handling and .NET, Python package, Unity, and Compose dependency checks. Expanded dependency-version and profile-tool checks.
+- Updated instructions and links on the bilingual documentation site.
+
 ## 1.1.1
 
 - Run all release checks and preparation locally before creating the tag.

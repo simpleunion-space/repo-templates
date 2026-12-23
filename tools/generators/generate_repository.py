@@ -128,15 +128,6 @@ CSHARP_KEYWORDS = frozenset(
 )
 TOKEN = template_receipt.TOKEN_TEXT
 COMPOSE_TASKS = ("verify", "build", "tests")
-UNITY_CACHE_DIRECTORIES = {
-    "build",
-    "builds",
-    "library",
-    "logs",
-    "memorycaptures",
-    "temp",
-    "usersettings",
-}
 TEXT_SUFFIXES = {
     "asmdef",
     "axaml",
@@ -168,16 +159,11 @@ def safe_path(value):
     return template_paths.portable_path(value, allow_tokens=True)
 
 
-def excluded_overlay_path(path):
+def excluded_overlay_path(path, profile=None):
     return (
         path.parts[0] == ".template"
         or template_paths.local_path(path)
-        or any(part.casefold() in {"bin", "obj"} for part in path.parts)
-        or (
-            len(path.parts) >= 3
-            and path.parts[:2] == ("src", "{{PRJ_NAME}}")
-            and path.parts[2].casefold() in UNITY_CACHE_DIRECTORIES
-        )
+        or template_paths.profile_output_path(path, profile)
     )
 
 
@@ -251,7 +237,9 @@ def profile_manifests(source, selected):
             overlay = source / f"{profile}-tmpl/overlay"
             if not overlay.is_dir():
                 continue
-            for item in named.strict_entries(overlay, excluded=excluded_overlay_path):
+            for item in named.strict_entries(
+                overlay, excluded=lambda path, profile=profile: excluded_overlay_path(path, profile)
+            ):
                 if item.is_file():
                     target = item.relative_to(named.filesystem_path(overlay)).as_posix().casefold()
                     if target in occupied and not any(
@@ -328,8 +316,10 @@ def verify_requirements(root, requirements, *, prune=False):
             shutil.rmtree(path)
 
 
-def copy_overlay(source, destination, excludes=()):
-    origins = named.strict_entries(source, excluded=excluded_overlay_path)
+def copy_overlay(source, destination, excludes=(), *, profile=None):
+    origins = named.strict_entries(
+        source, excluded=lambda path: excluded_overlay_path(path, profile)
+    )
     source = named.filesystem_path(source)
     seen = set()
     for origin in sorted(origins, key=lambda item: (len(item.parts), item)):
@@ -598,7 +588,9 @@ def build_tree(
         profile = manifest["id"]
         profile_dir = source / f"{profile}-tmpl"
         if (profile_dir / "overlay").is_dir():
-            copy_overlay(profile_dir / "overlay", destination, excluded if overlay else ())
+            copy_overlay(
+                profile_dir / "overlay", destination, excluded if overlay else (), profile=profile
+            )
         for fragment in manifest.get("fragments", []):
             fragment_content = (profile_dir / safe_path(fragment["source"])).read_text(
                 encoding="utf-8"

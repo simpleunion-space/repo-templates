@@ -15,10 +15,10 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 if __package__:
-    from .scripts.template_paths import checked_path, local_path, portable_path
+    from .scripts.template_paths import checked_path, local_path, portable_path, profile_output_path
     from .scripts.template_receipt import version as semver
 else:
-    from scripts.template_paths import checked_path, local_path, portable_path
+    from scripts.template_paths import checked_path, local_path, portable_path, profile_output_path
     from scripts.template_receipt import version as semver
 
 ARTIFACT_TYPE = "local-repository-template-catalog-build"
@@ -94,10 +94,19 @@ def validate_catalog(entries: list[str], profiles: tuple[str, ...] = PROFILES) -
 
 def local_snapshot_path(path: PurePosixPath) -> bool:
     """Keep local state and credential formats outside even tracked inputs."""
-    return local_path(path) or any(
-        part.casefold() in SNAPSHOT_OUTPUT_DIRECTORIES or part.casefold().endswith(".egg-info")
-        for part in path.parts
-    )
+    parts = path.parts
+    if local_path(path) or parts[0].casefold() in SNAPSHOT_OUTPUT_DIRECTORIES:
+        return True
+    if any(part.casefold().endswith(".egg-info") for part in parts):
+        return True
+    if len(parts) < 3 or parts[0] != "src" or not parts[1].endswith("-tmpl"):
+        return False
+    profile = parts[1].removesuffix("-tmpl")
+    if profile == "base":
+        return profile_output_path(PurePosixPath(*parts[2:]), profile)
+    if len(parts) >= 4 and parts[2] == "overlay":
+        return profile_output_path(PurePosixPath(*parts[3:]), profile)
+    return False
 
 
 def read_input(root: Path, name: str) -> bytes:

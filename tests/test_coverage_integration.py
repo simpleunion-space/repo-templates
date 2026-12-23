@@ -135,15 +135,81 @@ class CoverageIntegrationTests(unittest.TestCase):
             PurePosixPath(path.relative_to(self.root).as_posix())
             for path in (test_project, helper_project)
         ]
-        self.assertEqual([test_project], net_runner.discover_test_projects(self.root, declared))
-        with self.assertRaisesRegex(ValueError, "missing from the solution"):
-            net_runner.discover_test_projects(self.root, declared[1:])
 
-        other_language = test_project.with_suffix(".fsproj")
-        other_language.write_bytes(test_project.read_bytes())
-        declared.append(PurePosixPath(other_language.relative_to(self.root).as_posix()))
-        with self.assertRaisesRegex(ValueError, "Unsupported test project"):
-            net_runner.discover_test_projects(self.root, declared)
+        # MSBuild returns metadata inherited from Directory.Build.props and NuGet targets.
+        def msbuild(command, **_):
+            project = Path(command[2])
+            self.assertIn("-getProperty:IsTestProject", command)
+            self.assertIn("-getItem:PackageReference", command)
+            return SimpleNamespace(
+                stdout=json.dumps(
+                    {
+                        "Properties": {
+                            "IsTestProject": str(project.parent.name == "Example.Tests").lower()
+                        },
+                        "Items": {"PackageReference": []},
+                    }
+                )
+            )
+
+        with patch.object(net_runner.subprocess, "run", side_effect=msbuild):
+            self.assertEqual([test_project], net_runner.discover_test_projects(self.root, declared))
+            with self.assertRaisesRegex(ValueError, "missing from the solution"):
+                net_runner.discover_test_projects(self.root, declared[1:])
+
+            other_language = test_project.with_suffix(".fsproj")
+            other_language.write_bytes(test_project.read_bytes())
+            declared.append(PurePosixPath(other_language.relative_to(self.root).as_posix()))
+            with self.assertRaisesRegex(ValueError, "Unsupported test project"):
+                net_runner.discover_test_projects(self.root, declared)
+
+    def test_net_runner_evaluates_conditional_imports_and_configuration(self):
+        metadata = {"Properties": {"IsTestProject": "true"}, "Items": {"PackageReference": []}}
+        result = SimpleNamespace(stdout=json.dumps(metadata))
+        with patch.object(net_runner.subprocess, "run", return_value=result) as process:
+            self.assertTrue(net_runner.evaluate_test_project("Example.csproj", "Release", "x64"))
+            self.assertIn("-p:Configuration=Release", process.call_args.args[0])
+            self.assertIn("-p:Platform=x64", process.call_args.args[0])
+            metadata["Properties"]["IsTestProject"] = "false"
+            metadata["Items"]["PackageReference"] = [{"Identity": "Microsoft.NET.Test.Sdk"}]
+            result.stdout = json.dumps(metadata)
+            self.assertFalse(net_runner.evaluate_test_project("Example.csproj", "Release", "x64"))
+            metadata["Properties"]["IsTestProject"] = ""
+            result.stdout = json.dumps(metadata)
+            self.assertTrue(net_runner.evaluate_test_project("Example.csproj", "Release", "x64"))
+
+    def test_dotnet_verify_checks_receipt_sdk_and_default_framework(self):
+        project = self.root / "generated-net"
+        build_tree(ROOT, ["net-library"], "Demo", project, DEFAULT_VERSIONS)
+
+        def verify():
+            return subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "-c",
+                    (
+                        "import sys; from pathlib import Path; "
+                        "sys.path.insert(0, 'tools/scripts'); import verify; verify.verify_versions(Path.cwd())"
+                    ),
+                ],
+                cwd=project,
+                check=False,
+                capture_output=True,
+            )
+
+        self.assertEqual(0, verify().returncode)
+        config = project / "global.json"
+        original = config.read_text(encoding="utf-8")
+        config.write_text(
+            original.replace(DEFAULT_VERSIONS["DotnetSdkVersion"], "10.0.100"), encoding="utf-8"
+        )
+        self.assertIn(b"SDK version differs", verify().stderr)
+        config.write_text(original, encoding="utf-8")
+        props = project / "Directory.Build.props"
+        original = props.read_text(encoding="utf-8")
+        props.write_text(original.replace("net10.0", "net9.0"), encoding="utf-8")
+        self.assertIn(b"TargetFramework differs", verify().stderr)
 
     def test_net_runner_does_not_execute_stale_binaries_of_disabled_projects(self):
         source = PurePosixPath("src/App/App.csproj")
@@ -179,11 +245,13 @@ class CoverageIntegrationTests(unittest.TestCase):
         with (
             chdir(self.root),
             patch.dict(sys.modules, {"dotnet_solution": resolver}),
+            patch.object(net_runner, "evaluate_test_project", return_value=True),
             patch.object(net_runner.subprocess, "run") as process,
             self.assertRaisesRegex(ValueError, "No test projects are enabled"),
         ):
             net_runner.main("App.slnx")
-        process.assert_not_called()
+        self.assertEqual("restore", process.call_args.args[0][1])
+        self.assertEqual(1, process.call_count)
 
     def test_python_pytest_rejects_all_types_of_skips_without_terminal_plugin(self):
         plugin = load_script(
@@ -230,6 +298,42 @@ class CoverageIntegrationTests(unittest.TestCase):
             encoding="utf-8",
         )
         self.assertIn(b"outside its directory", verify().stderr)
+        config.write_text("[build-system]\nrequires = []\n", encoding="utf-8")
+        self.assertIn(b"[project] metadata", verify().stderr)
+        config.write_text('[project]\nname = "demo"\n', encoding="utf-8")
+        self.assertIn(b"project.version", verify().stderr)
+
+    def test_python_package_checks_install_both_formats_in_fresh_environments(self):
+        project = self.root / "generated-python"
+        build_tree(ROOT, ["python-apiapp", "python-library"], "Demo", project, DEFAULT_VERSIONS)
+
+        def build(project_path, output):
+            for suffix in (".whl", ".tar.gz"):
+                (output / (project_path.name + suffix)).write_bytes(b"artifact fixture")
+
+        with patch.dict(sys.modules, {"build": SimpleNamespace(build_distributions=build)}):
+            checks = load_script("package_checks", "src/python-tmpl/overlay/tools/scripts/tests.py")
+        with (
+            chdir(project),
+            patch.dict(os.environ, {"PYTHONPATH": str(project / "src")}),
+            patch.object(checks.subprocess, "run") as process,
+        ):
+            checks.verify_packages([Path("src/apiapp"), Path("src/library")])
+        installs = [
+            call for call in process.call_args_list if call.args[0][1:4] == ["-m", "pip", "install"]
+        ]
+        self.assertEqual(2, len(installs))
+        expected = ((("wheels", ".whl")), (("sdists", ".tar.gz")))
+        for install, (directory, suffix) in zip(installs, expected, strict=True):
+            self.assertEqual(directory, install.kwargs["cwd"].name)
+            self.assertNotIn("PYTHONPATH", install.kwargs["env"])
+            self.assertEqual(
+                {"apiapp" + suffix, "library" + suffix},
+                {Path(argument).name for argument in install.args[0][-2:]},
+            )
+        suites = [call for call in process.call_args_list if call.args[0][1:3] == ["-m", "pytest"]]
+        self.assertEqual(2, len(suites))
+        self.assertTrue(all("--import-mode=importlib" in call.args[0] for call in suites))
 
     def test_mkdocs_verify_allows_a_single_language_and_requires_runtime_dockerfile(self):
         project = self.root / "site"

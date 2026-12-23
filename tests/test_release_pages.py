@@ -16,6 +16,8 @@ def fixture_site(version):
         "assets/theme.js": b"(() => {})()",
     }
     for path, lang in pages.PAGES.items():
+        if path.startswith("issue-templates/"):
+            files[path] = b"Fixture template"
         if lang:
             files[path] = (
                 f'<html lang="{lang}"><select id="site-theme"></select>'
@@ -67,6 +69,16 @@ class SitePreparationTests(unittest.TestCase):
                 pages.validate_site(incomplete, "1.1.1")
         files["changelog_EN/index.html"] = fixture_site("1.1.2")["changelog_EN/index.html"]
         with self.assertRaisesRegex(ValueError, "changelogs must match"):
+            pages.validate_site(files, "1.1.1")
+
+    def test_prepared_site_rejects_broken_links_and_anchors(self):
+        files = fixture_site("1.1.1")
+        html = files["index.html"]
+        files["index.html"] = html + b'<a href="development/#missing">link</a>'
+        with self.assertRaisesRegex(ValueError, "Missing static site anchor"):
+            pages.validate_site(files, "1.1.1")
+        files["index.html"] = html + b'<a href="missing/">link</a>'
+        with self.assertRaisesRegex(ValueError, "Broken static site link"):
             pages.validate_site(files, "1.1.1")
 
 

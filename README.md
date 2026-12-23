@@ -74,7 +74,7 @@
 
 [Участие в проекте](CONTRIBUTING.md) · [Сообщить об уязвимости](SECURITY.md)
 
-Сайт документации собирается из `docs/`. Навигация исходных Markdown-файлов рассчитана на собранный сайт. [GitHub Pages](https://simpleunion-space.github.io/repo-templates/) · [GitVerse Pages](https://simpleunion-space.gitverse.site/repo-templates/)
+Сайт документации собирается из `docs/`. Ссылки из Markdown работают и в исходниках, и на собранном сайте. [GitHub Pages](https://simpleunion-space.github.io/repo-templates/) · [GitVerse Pages](https://simpleunion-space.gitverse.site/repo-templates/)
 
 На GitVerse откройте нужный Markdown-шаблон и скопируйте его в описание.
 
@@ -82,7 +82,7 @@
 
 На GitHub выберите **Feature request** или **Bug report** при создании Issue. Для Pull Request подставляется двуязычный чеклист.
 
-После коммита запустите `make -f make/Makefile release-prepare` и проверьте готовые материалы. Затем создайте SemVer-тег `vX.Y.Z` с версией из `VERSION`, отправьте исходники и тег вручную на GitHub и GitVerse и запустите `make -f make/Makefile release-publish TAG=vX.Y.Z`. Команда проверяет теги по Git HTTPS и публикует архивы TAR.GZ и ZIP через REST API. Сайты собираются встроенными Pages из `master:/docs`. [Публикация и восстановление релиза](https://simpleunion-space.github.io/repo-templates/development/#release-publishing)
+После коммита запустите `make -f make/Makefile release-prepare` и проверьте готовые материалы. Затем создайте SemVer-тег `vX.Y.Z` с версией из `VERSION`, отправьте исходники и тег вручную на GitHub и GitVerse и запустите `make -f make/Makefile release-publish TAG=vX.Y.Z`. Команда проверяет теги и существующие вложения на обеих площадках до загрузки отсутствующих архивов TAR.GZ и ZIP. Параметр `CHECK=1` выполняет эти проверки без публикации. Сайты собираются встроенными Pages из `master:/docs`. [Публикация и восстановление релиза](https://simpleunion-space.github.io/repo-templates/development/#release-publishing)
 
 Профиль `roadmap` содержит проверки структуры и локальных ссылок; см. `src/roadmap-tmpl/AGENTS.md`.
 

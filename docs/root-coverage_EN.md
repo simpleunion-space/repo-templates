@@ -12,4 +12,4 @@ The measured scope covers Python files under `tools/`, including the catalog bui
 
 `make -f make/Makefile tests` applies the minimum thresholds through the internal `check_root_coverage.py` checker.
 
-[Русская версия](../root-coverage/)
+[Русская версия](root-coverage.md)

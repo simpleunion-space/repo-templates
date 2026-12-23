@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -15,6 +16,7 @@ from unittest.mock import call, patch
 from urllib.error import HTTPError
 
 from tools.scripts import release_config
+from tools.scripts import release_pages as pages
 from tools.scripts import release_publish as publisher
 from tools.scripts import release_workflow as workflow
 from tools.scripts.ci_checks import reported_stage
@@ -94,6 +96,15 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def prepare_fixture(self):
         self.select_tracked_archive(extra=(".gitignore",))
+        for suffix in ("", "_EN"):
+            body = "# Changelog\n\n## 1.0.0\n\n- Fixture\n"
+            (self.root / f"CHANGELOG{suffix}.md").write_text(body, encoding="utf-8")
+            (self.root / "docs").mkdir(exist_ok=True)
+            (self.root / "docs" / f"changelog{suffix}.md").write_text(
+                "---\ntitle: Fixture\n---\n" + body, encoding="utf-8"
+            )
+        self.git("add", "CHANGELOG.md", "CHANGELOG_EN.md", "docs")
+        self.git("commit", "--quiet", "-m", "Changelog for release")
         (self.root / ".gitignore").write_text(".tmp/\nbuilds/\nreports/\n.env\n", encoding="utf-8")
         self.git("commit", "-a", "--quiet", "-m", "Ignore local outputs")
         self.git("tag", "-d", "v1.0.0")
@@ -111,21 +122,13 @@ class ReleaseWorkflowTests(unittest.TestCase):
             self.assertEqual(str(self.root / ".env"), env["UNITY_ENV_FILE"])
             self.assertFalse((checkout / ".env").exists())
             site = checkout / "builds/site/release"
-            for name in (
-                "index.html",
-                "index_EN/index.html",
-                "changelog/index.html",
-                "changelog_EN/index.html",
-                ".nojekyll",
-                "assets/docs.css",
-                "assets/theme.js",
-            ):
+            for name in (*pages.PAGES, ".nojekyll"):
                 file = site / name
                 file.parent.mkdir(parents=True, exist_ok=True)
                 if name == ".nojekyll":
                     file.touch()
                 elif name.endswith(".html"):
-                    language = "en" if "_EN" in name else "ru"
+                    language = pages.PAGES[name]
                     file.write_text(
                         f'<html lang="{language}"><main><h2>1.0.0</h2>'
                         '<select id="site-theme"></select></main></html>',
@@ -157,8 +160,9 @@ class ReleaseWorkflowTests(unittest.TestCase):
             patch.object(
                 workflow, "repository_for_remote", return_value="owner/repo"
             ) as repository,
-            patch.object(workflow, "preflight") as preflight,
+            patch.object(workflow, "preflight", return_value=()) as preflight,
             patch.object(workflow, "publish") as publish,
+            patch.object(workflow, "complete_release") as complete,
             patch.object(workflow, "verify_published", return_value="API") as verify,
             patch.object(workflow, "read_site") as read_site,
             patch.object(workflow, "validate_site") as validate_site,
@@ -170,7 +174,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 list(publisher.RELEASE_HOSTS), [item.args[1] for item in repository.call_args_list]
             )
             self.assertEqual(
-                list(publisher.RELEASE_HOSTS), [item.args[0] for item in remote.call_args_list]
+                list(publisher.RELEASE_HOSTS) * 2, [item.args[0] for item in remote.call_args_list]
             )
             self.assertEqual(
                 list(publisher.RELEASE_HOSTS), [item.args[0] for item in preflight.call_args_list]
@@ -181,6 +185,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
             self.assertEqual(
                 [host for host in publisher.RELEASE_HOSTS for _ in range(2)],
                 [item.args[0] for item in verify.call_args_list],
+            )
+            self.assertEqual(len(publisher.RELEASE_HOSTS), complete.call_count)
+            self.assertTrue(
+                all(call.kwargs["finalize"] is False for call in publish.call_args_list)
             )
             tar, zip_file = publish.call_args.args[2]
             self.assertEqual(original, tar.read_bytes())
@@ -196,7 +204,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         tag = "v1.0.0"
         self.git("tag", "-a", tag, "-m", "Reviewed")
         receipt = json.loads((prepared / workflow.PREPARATION).read_bytes())
-        reference = self.root / ".tmp/publication" / receipt["run"] / "prepared"
+        reference = workflow.reference_path(self.root, tag, receipt)
         name = workflow.zip_name(tag)
         original = (prepared / workflow.artifact_name(tag)).read_bytes()
         original_zip = (prepared / name).read_bytes()
@@ -269,6 +277,100 @@ class ReleaseWorkflowTests(unittest.TestCase):
         (self.root / "VERSION").write_text("1.0.1\n", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "Commit the catalog changes"):
             workflow.prepare(self.root, self.tokens())
+
+    def test_prepared_reference_survives_temporary_cleanup_and_refuses_new_work_for_tag(self):
+        prepared = self.prepare_fixture()
+        tag = "v1.0.0"
+        receipt = json.loads((prepared / workflow.PREPARATION).read_bytes())
+        original = (prepared / workflow.artifact_name(tag)).read_bytes()
+        shutil.rmtree(self.root / ".tmp" / "publication" / receipt["run"])
+        self.assertEqual(
+            original, workflow.reviewed_materials(self.root, tag)[workflow.artifact_name(tag)]
+        )
+        self.git("tag", "-a", tag, "-m", "Reviewed")
+        with (
+            patch.object(workflow, "local_release_checks") as checks,
+            self.assertRaisesRegex(ValueError, "already exists"),
+        ):
+            workflow.prepare(self.root, self.tokens())
+        checks.assert_not_called()
+        self.assertEqual(original, (prepared / workflow.artifact_name(tag)).read_bytes())
+
+    def test_legacy_preparation_is_promoted_without_rebuilding_archives(self):
+        prepared = self.prepare_fixture()
+        tag = "v1.0.0"
+        receipt = json.loads((prepared / workflow.PREPARATION).read_bytes())
+        reference = workflow.reference_path(self.root, tag, receipt)
+        archives = {name: (prepared / name).read_bytes() for name in workflow.archive_names(tag)}
+        legacy = {key: value for key, value in receipt.items() if key != "schemaVersion"}
+        old = workflow.reference_path(self.root, tag, legacy)
+        shutil.copytree(reference, old)
+        for folder in (old, prepared):
+            (folder / workflow.PREPARATION).write_text(json.dumps(legacy), encoding="utf-8")
+        self.git("tag", "-a", tag, "-m", "Reviewed")
+        with patch.object(workflow, "local_release_checks") as checks:
+            workflow.prepare(self.root, {"RELEASE_TAG": tag})
+        checks.assert_not_called()
+        migrated = json.loads((prepared / workflow.PREPARATION).read_bytes())
+        self.assertEqual(workflow.PREPARATION_SCHEMA, migrated["schemaVersion"])
+        self.assertEqual(archives, {name: (prepared / name).read_bytes() for name in archives})
+        self.assertTrue(workflow.reference_path(self.root, tag, migrated).is_dir())
+
+    def test_prepare_rejects_source_modified_by_checks_and_preserves_old_materials(self):
+        prepared = self.prepare_fixture()
+        original = (prepared / "repo-templates-v1.0.0.tar.gz").read_bytes()
+
+        def modified(checkout, _environment):
+            (checkout / "CHANGELOG.md").write_text("Modified during test", encoding="utf-8")
+
+        with (
+            patch.object(workflow, "local_release_checks", side_effect=modified),
+            self.assertRaisesRegex(ValueError, "changed the checked-out source"),
+        ):
+            workflow.prepare(self.root, self.tokens())
+        self.assertEqual(original, (prepared / "repo-templates-v1.0.0.tar.gz").read_bytes())
+
+    def test_reading_recovers_interrupted_material_replacement(self):
+        prepared = self.prepare_fixture()
+        tag = "v1.0.0"
+        original = (prepared / workflow.artifact_name(tag)).read_bytes()
+        work = prepared.with_name(f".{prepared.name}.build")
+        (work / "next").mkdir(parents=True)
+        (work / "previous").mkdir()
+        prepared.rename(work / "previous/artifact")
+        prepared.mkdir()
+        (prepared / "partial").write_text("interrupted", encoding="utf-8")
+        (work / "pending").touch()
+        self.assertEqual(
+            original, workflow.reviewed_materials(self.root, tag)[workflow.artifact_name(tag)]
+        )
+        self.assertFalse((prepared / "partial").exists())
+        self.assertFalse((work / "pending").exists())
+
+    def test_preflight_validates_both_hosts_before_any_write_and_check_is_readonly(self):
+        self.prepare_fixture()
+        tag = "v1.0.0"
+        self.git("tag", "-a", tag, "-m", "Reviewed")
+        with (
+            patch.object(workflow, "verify_remote_tag"),
+            patch.object(workflow, "repository_for_remote", return_value="owner/repo"),
+            patch.object(
+                workflow, "preflight", side_effect=[(), ValueError("conflicting ZIP")]
+            ) as preflight,
+            patch.object(workflow, "publish") as publish,
+            patch.object(workflow, "complete_release") as complete,
+        ):
+            with self.assertRaisesRegex(ValueError, "conflicting ZIP"):
+                workflow.publish_prepared(self.root, tag, self.tokens())
+            self.assertEqual(2, preflight.call_count)
+            publish.assert_not_called()
+            complete.assert_not_called()
+            preflight.reset_mock(side_effect=True)
+            preflight.return_value = ()
+            workflow.publish_prepared(self.root, tag, {**self.tokens(), "RELEASE_CHECK": "1"})
+            self.assertEqual(2, preflight.call_count)
+            publish.assert_not_called()
+            complete.assert_not_called()
 
     def test_remote_tag_content_is_checked_without_mutating_local_refs(self):
         prepared = self.prepare_fixture()
@@ -424,6 +526,29 @@ class ReleaseWorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ZIP contents differ"):
             workflow.verify_release_zip(archive, output.getvalue())
 
+    def test_format_four_normalizes_modes_and_rejects_an_extra_directory(self):
+        tag = "v1.0.0"
+        self.select_tracked_archive(extra=("file.txt",))
+        (self.root / workflow.ARCHIVE_FORMAT_FILE).write_text("4\n", encoding="ascii")
+        self.git("commit", "-a", "--quiet", "-m", "Standard mode archive")
+        self.git("tag", "-f", tag)
+        ref = workflow.source(self.root, tag)
+        workflow.archive(self.root, tag, ref)
+        payload = workflow.release_archive(self.root, tag, ref=ref)
+        archive_root = payload.name.removesuffix(".tar.gz")
+        changed = payload.parent / "changed" / payload.name
+        changed.parent.mkdir()
+        with tarfile.open(payload) as package, tarfile.open(changed, "w:gz") as output:
+            for member in package.getmembers():
+                self.assertEqual(0o755 if member.isdir() else 0o644, member.mode)
+                output.addfile(member, package.extractfile(member) if member.isfile() else None)
+            extra = tarfile.TarInfo(f"{archive_root}/extra")
+            extra.type = tarfile.DIRTYPE
+            output.addfile(extra)
+        workflow.verify_prepared_archive(self.root, tag, ref, payload)
+        with self.assertRaisesRegex(ValueError, "contents differ"):
+            workflow.verify_prepared_archive(self.root, tag, ref, changed)
+
     def test_tracked_release_rejects_secret_files_and_export_omissions(self):
         ref = self.select_tracked_archive(extra=("fixture.UlF",))
         with self.assertRaisesRegex(ValueError, "Local file is tracked"):
@@ -574,6 +699,20 @@ class ReleaseConfigurationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "GITVERSE_API_TOKEN"):
                 release_config.credentials(root, {"PUBLISH_ENV_FILE": str(file)})
 
+    def test_publication_rejects_duplicate_credentials_without_disclosing_values(self):
+        Path(".tmp").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=".tmp") as directory:
+            root = Path(directory)
+            (root / ".env").write_text(
+                "GITHUB_API_TOKEN=first-fixture\nGITHUB_API_TOKEN=second-fixture\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(
+                ValueError, "Duplicate publication credential GITHUB_API_TOKEN"
+            ) as failure:
+                release_config.credentials(root, {})
+            self.assertNotIn("fixture", str(failure.exception))
+
     def test_publication_reads_only_its_keys_from_shared_root_dotenv(self):
         Path(".tmp").mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=".tmp") as directory:
@@ -637,7 +776,14 @@ class PublicationTests(unittest.TestCase):
 
     def test_github_creates_a_draft_and_reads_back_the_single_archive(self):
         final = {**self.github_draft, "assets": self.github_assets}
-        self.api.json.side_effect = [[], self.github_draft, final, {**final, "draft": False}]
+        self.api.json.side_effect = [
+            [],
+            self.github_draft,
+            self.github_draft,
+            final,
+            final,
+            {**final, "draft": False},
+        ]
         publisher.publish("github", TAG, (self.archive,))
         self.assertEqual(
             [
@@ -653,7 +799,7 @@ class PublicationTests(unittest.TestCase):
                         "generate_release_notes": True,
                     },
                 ),
-                call("GET", f"{RELEASES}/1"),
+                *[call("GET", f"{RELEASES}/1")] * 3,
                 call("PATCH", f"{RELEASES}/1", {"draft": False}),
             ],
             self.api.json.call_args_list,
@@ -667,7 +813,7 @@ class PublicationTests(unittest.TestCase):
                     data=self.archive.read_bytes(),
                     content_type="application/octet-stream",
                 ),
-                call("GET", f"{RELEASES}/assets/3", accept="application/octet-stream"),
+                *[call("GET", f"{RELEASES}/assets/3", accept="application/octet-stream")] * 2,
             ],
             self.api.request.call_args_list,
         )
@@ -675,17 +821,17 @@ class PublicationTests(unittest.TestCase):
     def test_github_resumes_a_draft_that_already_has_an_archive(self):
         draft = {**self.github_draft, "assets": self.github_assets}
         published = {**draft, "draft": False}
-        self.api.json.side_effect = [[draft], draft, published, [published]]
+        self.api.json.side_effect = [[draft], draft, draft, published, [published]]
         for _ in range(2):
             publisher.publish("github", TAG, (self.archive,))
         self.assertEqual(
-            [call("GET", f"{RELEASES}/assets/3", accept="application/octet-stream")] * 3,
+            [call("GET", f"{RELEASES}/assets/3", accept="application/octet-stream")] * 4,
             self.api.request.call_args_list,
         )
         self.assertEqual(
             [
                 call("GET", RELEASE_PAGE),
-                call("GET", f"{RELEASES}/1"),
+                *[call("GET", f"{RELEASES}/1")] * 2,
                 call("PATCH", f"{RELEASES}/1", {"draft": False}),
                 call("GET", RELEASE_PAGE),
             ],
@@ -705,15 +851,22 @@ class PublicationTests(unittest.TestCase):
 
     def test_github_upload_conflict_is_reconciled_before_publication(self):
         final = {**self.github_draft, "assets": self.github_assets}
-        self.api.json.side_effect = [[self.github_draft], final, final, {**final, "draft": False}]
+        self.api.json.side_effect = [
+            [self.github_draft],
+            self.github_draft,
+            final,
+            final,
+            final,
+            {**final, "draft": False},
+        ]
         self.api.request.side_effect = [
             publisher.ApiError("POST", RELEASES, 422),
-            self.archive.read_bytes(),
-            self.archive.read_bytes(),
+            *[self.archive.read_bytes()] * 3,
         ]
         publisher.publish("github", TAG, (self.archive,))
         self.assertEqual(
-            ["POST", "GET", "GET"], [entry.args[0] for entry in self.api.request.call_args_list]
+            ["POST", "GET", "GET", "GET"],
+            [entry.args[0] for entry in self.api.request.call_args_list],
         )
         self.assertEqual(call("PATCH", f"{RELEASES}/1", {"draft": False}), self.api.json.call_args)
 
@@ -722,6 +875,8 @@ class PublicationTests(unittest.TestCase):
         published = {**final, "draft": False}
         self.api.json.side_effect = [
             [self.github_draft],
+            self.github_draft,
+            final,
             final,
             final,
             IncompleteRead(b"partial fixture response"),
@@ -729,12 +884,12 @@ class PublicationTests(unittest.TestCase):
         ]
         self.api.request.side_effect = [
             IncompleteRead(b"partial fixture response"),
-            self.archive.read_bytes(),
-            self.archive.read_bytes(),
+            *[self.archive.read_bytes()] * 3,
         ]
         publisher.publish("github", TAG, (self.archive,))
         self.assertEqual(
-            ["POST", "GET", "GET"], [entry.args[0] for entry in self.api.request.call_args_list]
+            ["POST", "GET", "GET", "GET"],
+            [entry.args[0] for entry in self.api.request.call_args_list],
         )
         self.assertEqual(1, sum(entry.args[0] == "PATCH" for entry in self.api.json.call_args_list))
 
@@ -742,23 +897,54 @@ class PublicationTests(unittest.TestCase):
         starter = {"id": 9, "name": self.archive.name, "state": "starter", "size": 0}
         draft = {**self.github_draft, "assets": [starter]}
         final = {**draft, "assets": self.github_assets}
-        self.api.json.side_effect = [[draft], final, {**final, "draft": False}]
+        self.api.json.side_effect = [[draft], draft, final, final, {**final, "draft": False}]
         publisher.publish("github", TAG, (self.archive,))
         self.assertEqual(call("DELETE", f"{RELEASES}/assets/9"), self.api.request.call_args_list[0])
         self.assertEqual(
-            ["DELETE", "POST", "GET"], [entry.args[0] for entry in self.api.request.call_args_list]
+            ["DELETE", "POST", "GET", "GET"],
+            [entry.args[0] for entry in self.api.request.call_args_list],
         )
+
+    def test_published_github_starter_is_removed_without_touching_existing_archives(self):
+        starter = {"id": 9, "name": self.zip.name, "state": "starter", "size": 0}
+        published = {**self.github_draft, "draft": False, "assets": [*self.github_assets, starter]}
+        final = {**published, "assets": [*self.github_assets, {"id": 5, "name": self.zip.name}]}
+        self.api.json.side_effect = [[published], published, final]
+        self.api.request.side_effect = [
+            self.archive.read_bytes(),
+            b"",
+            b"",
+            self.archive.read_bytes(),
+            self.zip.read_bytes(),
+        ]
+        publisher.publish("github", TAG, (self.archive, self.zip))
+        mutations = [entry for entry in self.api.request.call_args_list if entry.args[0] != "GET"]
+        self.assertEqual(call("DELETE", f"{RELEASES}/assets/9"), mutations[0])
+        self.assertEqual(self.zip.read_bytes(), mutations[1].kwargs["data"])
+        self.assertTrue(all(entry.args[0] == "GET" for entry in self.api.json.call_args_list))
+
+    def test_archive_uploaded_concurrently_after_initial_read_is_not_uploaded_again(self):
+        final = {**self.github_draft, "assets": self.github_assets}
+        self.api.json.side_effect = [
+            [self.github_draft],
+            final,
+            final,
+            final,
+            {**final, "draft": False},
+        ]
+        publisher.publish("github", TAG, (self.archive,))
+        self.assertTrue(all(entry.args[0] == "GET" for entry in self.api.request.call_args_list))
 
     def test_gitverse_completes_an_existing_draft_without_a_second_archive(self):
         draft = {**self.gitverse_draft, "assets": self.gitverse_assets + [{"name": "other.txt"}]}
         published = {**draft, "draft": False}
-        self.api.json.side_effect = [draft, draft, published, published]
+        self.api.json.side_effect = [draft, draft, draft, published, published]
         for _ in range(2):
             publisher.publish("gitverse", TAG, (self.archive,))
         self.api.upload.assert_not_called()
         self.assertEqual(1, sum(call.args[0] == "PATCH" for call in self.api.json.call_args_list))
         self.assertEqual(
-            [call("GET", "/public/api/attachments/4", accept=None)] * 3,
+            [call("GET", "/public/api/attachments/4", accept=None)] * 4,
             self.api.request.call_args_list,
         )
 
@@ -778,13 +964,20 @@ class PublicationTests(unittest.TestCase):
                 "body": f"Catalog release {TAG}.",
             },
         )
-        self.api.json.side_effect = [missing, self.gitverse_draft, final, {**final, "draft": False}]
+        self.api.json.side_effect = [
+            missing,
+            self.gitverse_draft,
+            self.gitverse_draft,
+            final,
+            final,
+            {**final, "draft": False},
+        ]
         publisher.publish("gitverse", TAG, (self.archive,))
         self.assertEqual(
             [
                 call("GET", GITVERSE_RELEASE_BY_TAG),
                 create,
-                call("GET", f"{RELEASES}/2"),
+                *[call("GET", f"{RELEASES}/2")] * 3,
                 call("PATCH", f"{RELEASES}/2", {"draft": False}),
             ],
             self.api.json.call_args_list,
@@ -846,6 +1039,14 @@ class PublicationTests(unittest.TestCase):
                     operation(*args)
         publisher.Api.assert_not_called()
 
+    def test_authorized_only_release_is_rejected_before_upload(self):
+        release = {**self.gitverse_draft, "draft": False, "is_authorized_only": True}
+        self.api.json.return_value = release
+        with self.assertRaisesRegex(ValueError, "requires authorization"):
+            publisher.publish("gitverse", TAG, (self.archive,))
+        self.api.upload.assert_not_called()
+        self.api.request.assert_not_called()
+
     def test_conflicting_archives_fail_before_upload(self):
         self.api.json.return_value = [{**self.github_draft, "assets": self.github_assets}]
         self.api.request.return_value = b"another archive"
@@ -866,7 +1067,7 @@ class PublicationTests(unittest.TestCase):
     def test_github_adds_only_missing_zip_to_existing_release(self):
         published = {**self.github_draft, "draft": False, "assets": self.github_assets}
         final = {**published, "assets": [*self.github_assets, {"id": 5, "name": self.zip.name}]}
-        self.api.json.side_effect = [[published], final, [final]]
+        self.api.json.side_effect = [[published], published, final, [final]]
         self.api.request.side_effect = [
             self.archive.read_bytes(),
             b"uploaded",
@@ -885,7 +1086,7 @@ class PublicationTests(unittest.TestCase):
     def test_gitverse_adds_only_missing_zip_to_existing_release(self):
         published = {**self.gitverse_draft, "draft": False, "assets": self.gitverse_assets}
         final = {**published, "assets": [*self.gitverse_assets, {"id": 5, "name": self.zip.name}]}
-        self.api.json.side_effect = [published, final, final]
+        self.api.json.side_effect = [published, published, final, final]
         self.api.request.side_effect = [
             self.archive.read_bytes(),
             self.archive.read_bytes(),
@@ -905,16 +1106,27 @@ class PublicationTests(unittest.TestCase):
             **self.github_draft,
             "assets": [*self.github_assets, {"id": 5, "name": self.zip.name}],
         }
-        self.api.json.side_effect = [[], self.github_draft, final, {**final, "draft": False}]
+        partial = {**self.github_draft, "assets": self.github_assets}
+        self.api.json.side_effect = [
+            [],
+            self.github_draft,
+            self.github_draft,
+            partial,
+            final,
+            final,
+            {**final, "draft": False},
+        ]
         self.api.request.side_effect = [
             b"uploaded",
             b"uploaded",
             self.archive.read_bytes(),
             self.zip.read_bytes(),
+            self.archive.read_bytes(),
+            self.zip.read_bytes(),
         ]
         publisher.publish("github", TAG, (self.archive, self.zip))
         self.assertEqual(
-            ["POST", "POST", "GET", "GET"],
+            ["POST", "POST", "GET", "GET", "GET", "GET"],
             [entry.args[0] for entry in self.api.request.call_args_list],
         )
         self.assertEqual(call("PATCH", f"{RELEASES}/1", {"draft": False}), self.api.json.call_args)

@@ -26,10 +26,10 @@ lang: ru
 | `tools/scripts/ci_checks.py` | Выполняет дополнительные локальные проверки компонентов, нативной переносимости и runtime перед выпуском. |
 | `tools/scripts/check_root_coverage.py` | Проверяет пороги покрытия Python-кода каталога. |
 | `tools/scripts/run_compose.py` | Запускает задачи Compose и профильные задачи хоста, сохраняет общий Markdown-отчёт. |
-| `tools/scripts/release_workflow.py` | Готовит TAR.GZ и ZIP до тега, дополняет ранее подготовленный выпуск и координирует публикацию. |
-| `tools/scripts/release_publish.py` | Публикует оба архива через API GitHub и GitVerse, сверяет вложения и возобновляет публикацию. |
+| `tools/scripts/release_workflow.py` | Готовит и хранит проверенные комплекты TAR.GZ и ZIP, восстанавливает прерванную подготовку и координирует публикацию. |
+| `tools/scripts/release_publish.py` | Проверяет обе площадки до первой записи, загружает недостающие архивы, сверяет вложения и возобновляет публикацию. |
 | `tools/scripts/release_config.py` | Проверяет Git remotes, формирует HTTPS-адреса для чтения тегов и читает токены REST API. |
-| `tools/scripts/release_pages.py` | Проверяет локально собранную документацию при подготовке выпуска. |
+| `tools/scripts/release_pages.py` | Проверяет обязательные двуязычные страницы, ссылки, якоря, ресурсы и версии CHANGELOG при подготовке выпуска. |
 | `tests/prepare_cli_offline_image.py` | Создаёт .NET-образ с Coverlet из локального пакета. |
 | `tests/cli_smoke_e2e.py` | Проверяет запуск сгенерированного .NET CLI и его покрытие в Docker. |
 

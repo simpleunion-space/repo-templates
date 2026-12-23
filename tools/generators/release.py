@@ -22,8 +22,31 @@ RETRY_DELAYS = (0.1, 0.3, 0.7, 1.5, None)
 CHILD_RENAME_ERROR = re.compile(r"\[(?:WinError (?:5|32|33)|Errno (?:13|16))\]")
 
 
+def child_environment():
+    """Keep publication and Unity credentials away from replay subprocesses."""
+    excluded = {
+        "GITHUB_TOKEN",
+        "REPO_RELEASE_TOKEN",
+        "UNITY_SERVICE_ACCOUNT_ID",
+        "UNITY_SERVICE_ACCOUNT_SECRET",
+        "UNITY_ENV_FILE",
+        "PUBLISH_ENV_FILE",
+        "MAKEFLAGS",
+        "MAKEOVERRIDES",
+        "MFLAGS",
+        "GNUMAKEFLAGS",
+    }
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if key.upper() not in excluded
+        and not key.upper().endswith("_API_TOKEN")
+        and not key.upper().startswith("GIT_")
+    }
+
+
 def git(root, *args, **options):
-    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+    env = child_environment()
     env.update(GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0")
     return subprocess.run(
         ["git", "-C", str(root), *args],
@@ -56,7 +79,7 @@ def render(release, archive, scratch, destination, args):
     entry = catalog / "tools/generators/generate_repository.py"
     if not entry.is_file():
         raise ValueError(f"Catalog tag v{release} does not contain the Python generator")
-    env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1"}
+    env = {**child_environment(), "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1"}
     for delay in RETRY_DELAYS:
         with tempfile.TemporaryDirectory(prefix="replay-", dir=scratch) as temporary:
             staged = Path(temporary) / "result"

@@ -70,7 +70,19 @@
         {% include site-menu.html %}
       </aside>
       <main class="document" id="content" tabindex="-1">
-        {{ content }}
+        {%- assign rendered = content -%}
+        {%- for doc in site.pages -%}
+          {%- if doc.path contains '.md' -%}
+            {%- assign source_name = doc.path | split: '/' | last -%}
+            {%- capture source_href -%}href="{{ source_name }}"{%- endcapture -%}
+            {%- capture page_href -%}href="{{ site_root }}{{ doc.url | remove_first: '/' }}"{%- endcapture -%}
+            {%- assign rendered = rendered | replace: source_href, page_href -%}
+            {%- capture source_anchor -%}href="{{ source_name }}#{%- endcapture -%}
+            {%- capture page_anchor -%}href="{{ site_root }}{{ doc.url | remove_first: '/' }}#{%- endcapture -%}
+            {%- assign rendered = rendered | replace: source_anchor, page_anchor -%}
+          {%- endif -%}
+        {%- endfor -%}
+        {{ rendered }}
       </main>
     </div>
   </body>

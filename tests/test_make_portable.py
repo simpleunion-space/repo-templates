@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tools.scripts.run_compose import command_timeout, run_command
+
 ROOT = Path(__file__).resolve().parents[1]
 GENERATOR = ROOT / "tools/generators/generate_repository.py"
 
@@ -90,6 +92,25 @@ class PortableMakeTests(unittest.TestCase):
         self.log.unlink()
         return calls
 
+    def test_command_timeout_is_positive_and_stops_a_child_process(self):
+        self.assertEqual(3600, command_timeout({}))
+        self.assertEqual(2, command_timeout({"TEMPLATE_TASK_TIMEOUT": "2"}))
+        for value in ("0", "-1", "nan", "1.5"):
+            with self.assertRaises(ValueError):
+                command_timeout({"TEMPLATE_TASK_TIMEOUT": value})
+        child = (
+            "import subprocess,sys,time; "
+            "subprocess.Popen([sys.executable,'-c','import time; time.sleep(20)']); "
+            "time.sleep(20)"
+        )
+        with self.assertRaises(subprocess.TimeoutExpired):
+            run_command(
+                [sys.executable, "-c", child],
+                timeout=1,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+
     def test_profiles_inherit_make_and_environments_use_compose(self):
         for profile in ("net-tmpl", "python-tmpl", "mkdocs-site-tmpl"):
             with self.subTest(profile=profile):
@@ -121,6 +142,7 @@ class PortableMakeTests(unittest.TestCase):
         env = self.docker()
         (project / "extra.yaml").touch()
         env["FAKE_DOCKER_CONFIG"] = '{"services":{"db":{},"check":{"depends_on":{"db":{}}}}}'
+        env["FAKE_DOCKER_PS"] = '{"Service":"db","State":"running","ExitCode":0}'
         result = self.make(project, "verify", "VERIFY_EXTRA_COMPOSE_FILE=extra.yaml", env=env)
         self.assertEqual(0, result.returncode, result.stderr)
         calls = [call["args"] for call in self.calls()]
@@ -202,6 +224,7 @@ class PortableMakeTests(unittest.TestCase):
         project = self.project("base")
         env = self.docker()
         env["FAKE_DOCKER_COMPOSE_ENV"] = "COMPOSE_COMPATIBILITY=true"
+        env["FAKE_DOCKER_PS"] = '{"Service":"helper","State":"running","ExitCode":0}'
         env["FAKE_DOCKER_CONFIG"] = json.dumps(
             {
                 "name": "prepared",
@@ -251,6 +274,61 @@ class PortableMakeTests(unittest.TestCase):
         report = next((project / "reports/tests").glob("*/report.md")).read_text(encoding="utf-8")
         self.assertIn("Status: **SKIP**", report)
         self.assertIn("TESTS_COMPOSE_FILE", report)
+
+    def test_verify_rejects_missing_or_unhealthy_required_helpers(self):
+        project = self.project("base")
+        env = self.docker()
+        env["FAKE_DOCKER_CONFIG"] = json.dumps(
+            {
+                "services": {
+                    "db": {},
+                    "check": {"depends_on": {"db": {"condition": "service_healthy"}}},
+                }
+            }
+        )
+        for containers in (
+            [],
+            [{"Service": "db", "State": "running", "Health": "unhealthy"}],
+            [{"Service": "db", "State": "exited", "ExitCode": 0}],
+        ):
+            result = self.make(
+                project, "verify", env={**env, "FAKE_DOCKER_PS": json.dumps(containers)}
+            )
+            self.assertNotEqual(0, result.returncode, result.stdout)
+            self.assertEqual("down", self.calls()[-1]["args"][-3])
+
+    def test_mixed_pass_and_skip_cannot_pass_overall(self):
+        project = self.project("base")
+        env = {
+            **self.docker(),
+            "FAKE_DOCKER_CONFIG": '{"services":{"check":{},"other":{}}}',
+            "FAKE_DOCKER_FAILURE": "other",
+            "FAKE_DOCKER_EXIT": "77",
+        }
+        result = self.make(project, "tests", env=env)
+        self.assertNotEqual(0, result.returncode, result.stderr)
+        report = next((project / "reports/tests").glob("*/report.md")).read_text(encoding="utf-8")
+        self.assertIn("Status: **FAIL**", report)
+        self.assertIn("other reported no applicable checks", report)
+
+    def test_tests_create_safe_temporary_directory_before_compose(self):
+        project = self.project("base")
+        env = self.docker()
+        result = self.make(project, "tests", env=env)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertTrue((project / ".tmp").is_dir())
+        self.calls()
+        (project / ".tmp").rmdir()
+        outside = self.root / "outside"
+        outside.mkdir()
+        try:
+            (project / ".tmp").symlink_to(outside, target_is_directory=True)
+        except OSError:
+            self.skipTest("This filesystem cannot create a test symlink.")
+        result = self.make(project, "tests", env=env)
+        self.assertNotEqual(0, result.returncode, result.stdout)
+        self.assertIn("Expected a real temporary directory", result.stderr)
+        self.assertFalse(self.log.exists())
 
     def test_nested_unittest_discovery_and_zero_tests(self):
         for profile in ("base", "ansible", "salt"):

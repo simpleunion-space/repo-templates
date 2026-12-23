@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Check local CommonMark links and documented heading anchors offline."""
 import re
 import sys

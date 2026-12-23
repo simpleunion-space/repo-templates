@@ -2,7 +2,7 @@ RUNTIME_SERVICE := workspace
 LOCAL_DOCKER_DOWN := down
 override export COMPOSE_DISABLE_ENV_FILE := 1
 unexport COMPOSE_ENV_FILES
-HELP_EXTRA := @echo Catalog commands: generate, update-plan, update-apply, update-recover, tests FULL=1, release-prepare, release-publish TAG=vX.Y.Z
+HELP_EXTRA := @echo Catalog commands: generate, update-plan, update-apply, update-recover, tests FULL=1, release-prepare, release-publish TAG=vX.Y.Z CHECK=1
 include make/common.mk
 
 override runtime_env_file :=
@@ -39,6 +39,7 @@ export TEMPLATE_UPDATE_PROJECT := $(PROJECT)
 export TEMPLATE_UPDATE_TO := $(TO)
 export TEMPLATE_UPDATE_PLAN := $(PLAN)
 export RELEASE_TAG := $(TAG)
+export RELEASE_CHECK := $(CHECK)
 
 generate:
 	@"$(PYTHON)" tools/generators/generate_repository.py --from-make

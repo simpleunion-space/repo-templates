@@ -18,8 +18,10 @@ def read_credentials(path):
     for line in contents.splitlines():
         key, equals, value = line.partition("=")
         key = key.strip()
-        if not equals or key not in SERVICE_KEYS or key in credentials:
+        if not equals or key not in SERVICE_KEYS:
             continue
+        if key in credentials:
+            raise ValueError(f"Duplicate Unity credential {key} in {path}.")
         value = value.strip()
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
             value = value[1:-1]
@@ -31,9 +33,12 @@ def require_credentials(values, *, source="the Unity credentials file or process
     missing = [key for key in SERVICE_KEYS if not values.get(key, "").strip()]
     if missing:
         raise ValueError(f"Set {', '.join(missing)} in {source}.")
+    invalid = [key for key in SERVICE_KEYS if any(c in values[key] for c in "\r\n\0")]
+    if invalid:
+        raise ValueError(f"Invalid multiline Unity credential: {', '.join(invalid)}.")
 
 
 def without_credentials(env):
     """Keep Make's forwarded command-line variables out of subprocess environments too."""
     excluded = (*SERVICE_KEYS, ENV_FILE, *MAKE_ENV)
-    return {key: value for key, value in env.items() if key not in excluded}
+    return {key: value for key, value in env.items() if key.upper() not in excluded}

@@ -9,3 +9,8 @@ services:
     command: ["python", "tools/scripts/tests.py"]
     volumes:
       - ../..:/workspace:ro
+      - type: bind
+        source: ../../.tmp
+        target: /workspace/.tmp
+        bind:
+          create_host_path: false

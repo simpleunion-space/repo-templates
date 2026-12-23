@@ -55,6 +55,25 @@ def main():
         python("-m", "yamllint", "-c", ".yamllint", *files, env=env)
         python("-m", "ruff", "check", "tests", "tools", env=env)
         python("-m", "ruff", "format", "--check", "tests", "tools", env=env)
+        profile_tools = sorted(
+            path
+            for path in Path("src").rglob("*.py")
+            if any(
+                folder.name in {"scripts", "coverage"} and folder.parent.name == "tools"
+                for folder in path.parents
+            )
+        )
+        python(
+            "-m",
+            "ruff",
+            "check",
+            "--config",
+            "pyproject.toml",
+            "--select",
+            "E9,F63,F7,F82,EXE001",
+            *profile_tools,
+            env=env,
+        )
 
 
 if __name__ == "__main__":

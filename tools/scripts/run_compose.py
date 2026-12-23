@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -14,6 +15,73 @@ from uuid import uuid4
 
 SERVICE_ROLE = "io.repo-template.role"
 SKIP = 77
+DEFAULT_TIMEOUT = 3600
+
+
+def command_timeout(env, variable="TEMPLATE_TASK_TIMEOUT", default=DEFAULT_TIMEOUT):
+    value = env.get(variable, str(default))
+    if not value.isascii() or not value.isdecimal() or not int(value):
+        raise ValueError(f"{variable} must be a positive number of seconds.")
+    return int(value)
+
+
+def stop_process_tree(process):
+    """Stop the command and its descendants after cancellation."""
+    if os.name == "nt":
+        if process.poll() is None:
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=15,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
+        if process.poll() is None:
+            process.kill()
+    else:
+        # A session leader can exit before a child holding stdout finishes.
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def run_command(args, *, env=None, cwd=None, timeout=None, check=False, stdout=None, stderr=None):
+    """Run a bounded command, cleaning its process tree on cancellation."""
+    timeout = command_timeout(os.environ if env is None else env) if timeout is None else timeout
+    process_group = (
+        {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+        if os.name == "nt"
+        else {"start_new_session": True}
+    )
+    with subprocess.Popen(
+        args, cwd=cwd, env=env, stdout=stdout, stderr=stderr, **process_group
+    ) as process:
+        try:
+            output, error = process.communicate(timeout=timeout)
+        except (KeyboardInterrupt, subprocess.TimeoutExpired):
+            stop_process_tree(process)
+            # Do not wait indefinitely for inherited output handles.
+            for stream in (process.stdout, process.stderr):
+                if stream is not None:
+                    stream.close()
+            process.wait(timeout=15)
+            raise
+        result = subprocess.CompletedProcess(args, process.returncode, output, error)
+        if check:
+            result.check_returncode()
+        return result
 
 
 def compose_plan(config):
@@ -61,7 +129,7 @@ def compose_plan(config):
         )
 
     def task_dependencies(task):
-        required, completed, visited = set(), set(), set()
+        required, completed, healthy, visited = set(), set(), set(), set()
 
         def collect(service):
             if service in visited:
@@ -73,10 +141,14 @@ def compose_plan(config):
                 required.add(dependency)
                 if settings.get("condition") == "service_completed_successfully":
                     completed.add(dependency)
+                elif settings.get("condition") == "service_healthy":
+                    healthy.add(dependency)
                 collect(dependency)
 
         collect(task)
-        return required, completed
+        if completed & healthy:
+            raise ValueError(f"Incompatible Compose helper conditions for {task}.")
+        return required, completed, healthy
 
     checks = {task: task_dependencies(task) for task in tasks}
     build_args = ["--with-dependencies", *tasks] if roles else []
@@ -84,7 +156,7 @@ def compose_plan(config):
 
 
 def compose_status(command, env, *, cwd=None, timeout=None):
-    result = subprocess.run(
+    result = run_command(
         [*command, "ps", "--all", "--format", "json"],
         env=env,
         cwd=cwd,
@@ -100,30 +172,35 @@ def compose_status(command, env, *, cwd=None, timeout=None):
     )
 
 
-def inspect_dependencies(command, env, required, completed):
+def inspect_dependencies(command, env, required, completed, healthy):
     """Reject failed helper containers and check that one-off helpers completed."""
     containers = compose_status(command, env)
     successful = set()
     for container in containers:
         service = container["Service"]
-        if service not in required or container["State"] not in {"exited", "dead"}:
+        if service not in required:
             continue
-        code = container["ExitCode"]
-        if code:
-            raise ValueError(f"Compose helper {service} exited with code {code}.")
+        state = container["State"]
+        if state in {"exited", "dead"} and container["ExitCode"]:
+            raise ValueError(f"Compose helper {service} exited with code {container['ExitCode']}.")
+        if service in completed:
+            if state != "exited":
+                raise ValueError(f"Compose helper {service} did not complete successfully.")
+        elif state != "running":
+            raise ValueError(f"Compose helper {service} is not running: {state}.")
+        elif service in healthy and container.get("Health") != "healthy":
+            raise ValueError(f"Compose helper {service} is not healthy.")
         successful.add(service)
-    if missing := completed - successful:
-        raise ValueError(
-            "Compose helpers did not complete successfully: " + ", ".join(sorted(missing))
-        )
+    if missing := required - successful:
+        raise ValueError("Required Compose helpers are missing: " + ", ".join(sorted(missing)))
 
 
 def execute_tasks(command, checks, env, *, offline):
     reasons = []
-    passed = False
+    outcomes = []
     flags = ("--pull", "never") if offline else ()
-    for service, (required, completed) in checks.items():
-        result = subprocess.run([*command, "run", *flags, "--rm", service], env=env, check=False)
+    for service, (required, completed, healthy) in checks.items():
+        result = run_command([*command, "run", *flags, "--rm", service], env=env)
         if result.returncode == SKIP:
             if Path("tools/scripts/run_unit_tests.py").is_file() and service == "tests":
                 reason = "No applicable project tests. Add tests or configure TESTS_COMPOSE_FILE."
@@ -131,13 +208,14 @@ def execute_tasks(command, checks, env, *, offline):
                 reason = f"Compose task {service} reported no applicable checks (exit {SKIP})."
             print(f"SKIP: {reason}")
             reasons.append(reason)
+            outcomes.append("SKIP")
         else:
             result.check_returncode()
-            passed = True
+            outcomes.append("PASS")
             reasons.append(f"Compose task {service} completed.")
         if required:
-            inspect_dependencies(command, env, required, completed)
-    return passed, reasons
+            inspect_dependencies(command, env, required, completed, healthy)
+    return outcomes, reasons
 
 
 def offline_override(command, config, env):
@@ -146,7 +224,7 @@ def offline_override(command, config, env):
     prefix = config.get("name", "repo-template")
     separator = "-"
     if any("build" in details and not details.get("image") for details in services.values()):
-        variables = subprocess.run(
+        variables = run_command(
             [*command, "config", "--environment"],
             env=env,
             check=True,
@@ -170,7 +248,7 @@ def offline_override(command, config, env):
 
 def run_file(compose_file, env, *, build_images):
     command = ["docker", "compose", "-f", compose_file]
-    result = subprocess.run(
+    result = run_command(
         [*command, "config", "--format", "json"],
         env=env,
         check=True,
@@ -194,19 +272,20 @@ def run_file(compose_file, env, *, build_images):
             command.extend(("-p", project))
         try:
             if build_images:
-                subprocess.run([*command, "build", *build_args], env=env, check=True)
+                run_command([*command, "build", *build_args], env=env, check=True)
             return execute_tasks(command, checks, env, offline=not build_images)
         finally:
             if isolated:
                 failed = sys.exc_info()[0] is not None
                 flags = ("--rmi", "local") if build_images else ()
                 try:
-                    subprocess.run(
+                    run_command(
                         [*command, "down", *flags],
                         env=env,
                         check=True,
+                        timeout=120,
                     )
-                except (OSError, subprocess.CalledProcessError) as exc:
+                except (OSError, subprocess.SubprocessError) as exc:
                     if not failed:
                         raise
                     print(f"Compose cleanup failed: {exc}", file=sys.stderr)
@@ -233,6 +312,16 @@ def report_directory(task):
     return report
 
 
+def scratch_directory():
+    path = Path(".tmp")
+    path.mkdir(exist_ok=True)
+    info = path.lstat()
+    attributes = getattr(info, "st_file_attributes", 0)
+    if not stat.S_ISDIR(info.st_mode) or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise ValueError(f"Expected a real temporary directory: {path}")
+    return path
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("task", choices=("verify", "build", "tests"))
@@ -247,7 +336,7 @@ def main(argv=None):
         return 1
 
     code = 1
-    passed = False
+    outcomes = []
     inapplicable = False
     reasons = []
     try:
@@ -293,28 +382,38 @@ def main(argv=None):
         if task == "verify" and verify_build not in {"0", "1"}:
             raise ValueError("VERIFY_BUILD must be 0 or 1.")
         build_images = task != "verify" or verify_build == "1"
+        if task == "tests" or not build_images:
+            scratch_directory()
         compose_env = native_tasks.compose_environment(env) if has_native else env
         for compose_file in files:
-            file_passed, file_reasons = run_file(
+            file_outcomes, file_reasons = run_file(
                 compose_file, compose_env, build_images=build_images
             )
-            passed = passed or file_passed
+            outcomes.extend(file_outcomes)
             reasons.extend(file_reasons)
         if local:
             reasons.extend(native_tasks.run(task, env, run_id=report_dir.name))
-            passed = True
+            outcomes.append("PASS")
+        if "SKIP" in outcomes and (task == "verify" or "PASS" in outcomes):
+            raise ValueError("An obligatory task was skipped; the overall result is incomplete.")
         code = 0
     except subprocess.CalledProcessError as exc:
         print(f"Task failed: {exc}", file=sys.stderr)
         reasons.append(f"Command failed with exit code {exc.returncode}.")
         code = exc.returncode if exc.returncode > 0 else 128 - exc.returncode
+    except subprocess.TimeoutExpired as exc:
+        message = f"Task exceeded its {exc.timeout:g}-second timeout."
+        print(message, file=sys.stderr)
+        reasons.append(message)
     except (KeyError, OSError, TypeError, ValueError) as exc:
         print(f"Task failed: {exc}", file=sys.stderr)
         reasons.append(str(exc))
     except KeyboardInterrupt:
         code = 130
     finally:
-        status = "SKIP" if inapplicable else "FAIL" if code else "PASS" if passed else "SKIP"
+        status = (
+            "SKIP" if inapplicable else "FAIL" if code else "PASS" if "PASS" in outcomes else "SKIP"
+        )
         notes = "".join(f"\n- {reason}" for reason in reasons)
         try:
             (report_dir / "report.md").write_text(
@@ -323,6 +422,7 @@ def main(argv=None):
             )
         except OSError as error:
             print(f"{task}: {status}; cannot write Markdown report: {error}", file=sys.stderr)
+            code = code or 1
     return code
 
 

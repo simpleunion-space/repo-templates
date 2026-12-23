@@ -307,7 +307,12 @@ class VersionedUpdateTests(unittest.TestCase):
                         "versions": versions,
                     },
                     applied,
-                    requirements=[{"path": "README.md", "kind": "file", "status": "required"}],
+                    requirements=[
+                        {"path": name, "kind": kind, "status": "required"}
+                        for name, kind in update.template_receipt.minimum_contract(
+                            {"name": "Demo"}, False
+                        ).items()
+                    ],
                 )
                 arguments = {
                     flag: value
@@ -315,6 +320,47 @@ class VersionedUpdateTests(unittest.TestCase):
                     if flag not in {"--name", "--profile", "--with-profile"}
                 }
                 self.assertEqual(expected, arguments)
+
+    def test_recover_preserves_unstarted_edits_and_unowned_temporary_paths(self):
+        project = self.root / "unstarted-recovery"
+        project.mkdir()
+        first = project / "first.txt"
+        second = project / "second.txt"
+        third = project / "third.txt"
+        for path in (first, second, third):
+            path.write_bytes(b"before")
+        journal = self.root / "unstarted-recovery.json"
+        actions = []
+        for path in (first, second, third):
+            before = update.file_state(project, path.name)
+            actions.append(
+                {
+                    "path": path.name,
+                    "before": before,
+                    "after": {**before, "data": base64.b64encode(b"after").decode()},
+                }
+            )
+        replace = update.replace_file
+
+        def fail(root, path, *args, **kwargs):
+            if path == second.name:
+                temp = kwargs["temporary"]
+                temp.write_bytes(b"foreign file at reserved path")
+                third.write_bytes(b"independent edit")
+                raise OSError("fixture interruption")
+            return replace(root, path, *args, **kwargs)
+
+        with patch.object(update, "replace_file", side_effect=fail), self.assertRaises(OSError):
+            update.apply_actions(project, journal, actions)
+        record = json.loads(journal.read_bytes())
+        reserved = project / record["actions"][1]["temporary"]
+        self.assertEqual(2, record["started"])
+        update.recover(project, journal)
+        self.assertEqual(b"before", first.read_bytes())
+        self.assertEqual(b"before", second.read_bytes())
+        self.assertEqual(b"independent edit", third.read_bytes())
+        self.assertEqual(b"foreign file at reserved path", reserved.read_bytes())
+        self.assertFalse(journal.exists())
 
     def test_recover_removes_only_journaled_temporary_files(self):
         project = self.project("interrupted-write")

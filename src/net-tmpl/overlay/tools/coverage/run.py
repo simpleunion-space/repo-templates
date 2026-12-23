@@ -116,8 +116,30 @@ def assert_test_results(directory, allowed_skips=()):
     return reports[0]
 
 
-def discover_test_projects(root, solution_projects):
-    """Identify the VSTest projects that the solution actually builds."""
+def evaluate_test_project(project, configuration, platform):
+    """Evaluate MSBuild imports and conditional test metadata in the selected configuration."""
+    result = subprocess.run(
+        [
+            "dotnet", "msbuild", str(project), "-nologo", f"-p:Configuration={configuration}",
+            f"-p:Platform={platform}", "-getProperty:IsTestProject", "-getItem:PackageReference",
+        ],
+        capture_output=True, text=True, encoding="utf-8", check=True,
+    )
+    try:
+        evaluated = json.loads(result.stdout)
+        is_test = evaluated["Properties"]["IsTestProject"].strip().casefold()
+        packages = evaluated["Items"]["PackageReference"]
+        if is_test not in {"", "true", "false"}:
+            raise ValueError(f"Invalid evaluated IsTestProject property: {is_test!r}")
+        return is_test == "true" or (is_test != "false" and any(
+            package["Identity"].casefold() == "microsoft.net.test.sdk" for package in packages
+        ))
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        raise ValueError(f"cannot evaluate test project metadata for {project}: {error}") from error
+
+
+def discover_test_projects(root, solution_projects, selected=None, configuration="Debug"):
+    """Identify VSTest projects, including metadata inherited from MSBuild imports."""
     declared = {root / project for project in solution_projects if project.parts[0] == "tests"}
     project_types = {".csproj", ".fsproj", ".vbproj"}
     projects = []
@@ -128,25 +150,8 @@ def discover_test_projects(root, solution_projects):
             and not ({"obj", "bin"} & set(path.relative_to(root).parts))
         }
     ):
-        try:
-            tree = ET.parse(project)
-        except (OSError, ET.ParseError) as exc:
-            raise ValueError(f"cannot inspect test project {project}: {exc}") from exc
-        is_test = False
-        for node in tree.getroot().iter():
-            name = node.tag.rsplit("}", 1)[-1].lower()
-            if name == "istestproject" and (node.text or "").strip().lower() == "true":
-                is_test = True
-            if name == "packagereference":
-                package = node.get("Include") or node.get("Update")
-                if package is None:
-                    package = next(
-                        (child.text for child in node if child.tag.rsplit("}", 1)[-1].lower() == "include"),
-                        None,
-                    )
-                if package and package.strip().lower() == "microsoft.net.test.sdk":
-                    is_test = True
-        if is_test:
+        settings = (selected or {}).get(project, (configuration, "AnyCPU"))
+        if evaluate_test_project(project, *settings):
             relative = project.relative_to(root).as_posix()
             if project not in declared:
                 raise ValueError(f"Test project is missing from the solution: {relative}")
@@ -292,12 +297,6 @@ def main(solution):
         raise ValueError("invalid coverage policy")
     cli = configured_cli_projects(root, policy)
     solution_members = solution_projects(solution)
-    projects = discover_test_projects(root, solution_members)
-    if not projects:
-        if solution_members or source_files(root, ["src/**/*.cs"]):
-            raise ValueError(".NET sources exist but no test projects were selected.")
-        print("Coverage N/A: the .NET foundation has no .NET sources.")
-        return 77
     declared = {root / project for project in solution_members}
     absent = [project.relative_to(root) for project, _ in cli if project not in declared]
     if absent:
@@ -307,6 +306,16 @@ def main(solution):
         root / path: settings
         for path, settings in solution_configurations(solution, solution_members, configuration).items()
     }
+    if selected:
+        # Test SDK imports are available only after restore. Evaluate the same
+        # configuration and platform that the solution uses for each project.
+        subprocess.run(["dotnet", "restore", solution, f"-p:Configuration={configuration}"], check=True)
+    projects = discover_test_projects(root, solution_members, selected, configuration)
+    if not projects:
+        if solution_members or source_files(root, ["src/**/*.cs"]):
+            raise ValueError(".NET sources exist but no test projects were selected.")
+        print("Coverage N/A: the .NET foundation has no .NET sources.")
+        return 77
     if not selected:
         print(f"Coverage N/A: the solution selects no .NET projects in {configuration}.")
         return 77
@@ -314,8 +323,14 @@ def main(solution):
     if not active_tests:
         raise ValueError(f"No test projects are enabled in the {configuration} solution configuration.")
     cli = [(project, expected) for project, expected in cli if project in selected]
-    subprocess.run(["dotnet", "restore", solution, f"-p:Configuration={configuration}"], check=True)
-    subprocess.run(["dotnet", "format", solution, "--verify-no-changes", "--no-restore"], check=True)
+    for project, (project_configuration, platform) in selected.items():
+        # dotnet format has no --configuration option. MSBuild receives these
+        # properties from the process environment when evaluating a project.
+        subprocess.run(
+            ["dotnet", "format", str(project), "--verify-no-changes", "--no-restore"],
+            env={**os.environ, "Configuration": project_configuration, "Platform": platform},
+            check=True,
+        )
     subprocess.run(
         ["dotnet", "build", solution, "--no-restore", "--configuration", configuration],
         check=True,

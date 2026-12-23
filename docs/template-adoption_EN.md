@@ -11,4 +11,4 @@ Copy the verified `templates.json` and explicitly list updater-owned files in `m
 
 Add `/.tmp/` and `/reports/` to the project root's `.gitignore` before planning. Check that existing exceptions still leave the updater's output paths ignored.
 
-Legacy records can inform the choice of inputs. Review the plan produced by the [updater](../template-update_EN/) before changing the project.
+Legacy records can inform the choice of inputs. Review the plan produced by the [updater](template-update_EN.md) before changing the project.

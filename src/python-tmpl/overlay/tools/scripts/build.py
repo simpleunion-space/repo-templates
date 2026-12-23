@@ -8,6 +8,13 @@ from pathlib import Path
 from build_output import staged_build
 
 
+def build_distributions(project, output):
+    subprocess.run(
+        [sys.executable, "-m", "build", str(project), "--outdir", str(output)],
+        check=True,
+    )
+
+
 def main():
     configuration = os.environ.get("TEMPLATE_BUILD_CONFIGURATION", "Debug")
     if configuration not in {"Debug", "Release"}:
@@ -23,10 +30,7 @@ def main():
             / configuration.lower()
         )
         with staged_build(output) as staging:
-            subprocess.run(
-                [sys.executable, "-m", "build", str(project.parent), "--outdir", str(staging)],
-                check=True,
-            )
+            build_distributions(project.parent, staging)
 
 
 if __name__ == "__main__":

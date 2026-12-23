@@ -706,19 +706,19 @@ class TemplateCatalogTests(unittest.TestCase):
             (
                 "index.md",
                 (
-                    "architecture/",
-                    "template-adoption/",
-                    "template-update/",
-                    "changelog/",
+                    "architecture.md",
+                    "template-adoption.md",
+                    "template-update.md",
+                    "changelog.md",
                 ),
             ),
             (
                 "index_EN.md",
                 (
-                    "../architecture_EN/",
-                    "../template-adoption_EN/",
-                    "../template-update_EN/",
-                    "../changelog_EN/",
+                    "architecture_EN.md",
+                    "template-adoption_EN.md",
+                    "template-update_EN.md",
+                    "changelog_EN.md",
                 ),
             ),
         ):
@@ -773,8 +773,9 @@ class TemplateCatalogTests(unittest.TestCase):
         dotnet_dockerignore = (SOURCE / "net-tmpl" / "fragments" / ".dockerignore").read_text(
             encoding="utf-8"
         )
-        self.assertIn("**/bin/**", dotnet_dockerignore)
-        self.assertIn("**/obj/**", dotnet_dockerignore)
+        for folder in ("src", "tests"):
+            for artifact in ("bin", "obj"):
+                self.assertIn(f"{folder}/*/{artifact}", dotnet_dockerignore)
         self.assertEqual("net", manifests["net-library"]["parentProfile"])
         self.assertEqual("net", manifests["net-cliapp"]["parentProfile"])
         self.assertEqual("net", manifests["net-apiapp"]["parentProfile"])
@@ -1428,6 +1429,10 @@ class TemplateCatalogTests(unittest.TestCase):
                 "builds/Project/bin/payload.txt",
                 "builds/Project/obj/payload.txt",
                 "docs/local/.ENV.state",
+                "docs/local/.envrc",
+                "docs/local/.env-local",
+                "docs/local/.aws/credentials",
+                "docs/local/.ssh/id_ed25519",
                 "docs/local/activation.ULF",
                 "docs/local/token.PEM",
             ):
