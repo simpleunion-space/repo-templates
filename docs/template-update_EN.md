@@ -5,15 +5,21 @@ lang: en
 
 # Updating from local releases
 
-The updater uses Python 3.12, Git, and local SemVer tags in the `repo-template` catalog. It runs the Python generator from the selected release. Run these commands from the catalog root.
+The updater uses Python 3.11 or later, Git, and local SemVer tags in the `repo-template` catalog. It runs the Python generator from the selected release. Run these commands from the catalog root.
 
 ```sh
-make -f make/Makefile update-plan PROJECT=/path/to/project TO=1.1.2
+make -f make/Makefile update-plan PROJECT=/path/to/project TO=1.1.3
 make -f make/Makefile update-apply PROJECT=/path/to/project PLAN=/path/to/plan.json
 make -f make/Makefile update-recover PROJECT=/path/to/project
 ```
 
 Set `PYTHON` to choose the interpreter.
+
+On Windows, the updater passes `core.longpaths=true` to each Git invocation. Plans record ordinary drive or UNC paths. Python uses extended paths for filesystem operations. To replay a generator, the updater picks the shorter of the project’s `.tmp/` and the template catalog’s `builds/tmp/` paths. A read-only catalog falls back to the project's `.tmp/`. Files for atomic replacement stay beside their destinations.
+
+For example, `Git could not inspect … (245 UTF-16 units, exit 0 with warning)` may identify a path inside `.git`. Choose a shorter checkout such as `W:\src\app` and run `update-plan` for the new root. If there is a pending journal, preserve both copies and finish `update-recover` at the original location first. A refusal before writes produces no plan or journal. Limits vary by host and Git version.
+
+Git access to the project root and the length of nested files are separate checks. If Git cannot open the root, use a shorter local checkout path and generate a new plan. Diagnostics include the Git operation, path length in UTF-16 units and error code. A temporary lock triggers bounded retries that check the file again. A persistent failure after writes start retains the recovery journal. Resolve any Git launch or read error during `git merge-file` before planning again.
 
 The plan reads `templates.json` and replays the old and target releases from local `v<version>` tags. Use a trusted catalog with immutable tags because the updater executes the tagged generators. If you previewed a template from the working tree, adopt a tagged release before using the updater.
 
@@ -29,6 +35,8 @@ The plan writes `plan.json` to `.tmp/template-update/<run>/` and a Markdown repo
 
 Git must ignore the project's `.tmp/` and `reports/` output paths. The `/.tmp/` and `/reports/` rules in the root `.gitignore` usually suffice. The updater checks the actual output paths before planning or applying changes. It exits before creating any files or reports if an ignore rule is missing.
 
-A case-only file rename uses a temporary path in the same directory. The plan reports any conflicting names. Case-only directory renames require a manual migration.
+A case-only file rename uses a temporary path in the same directory. Case-only directory renames require a manual migration. For example, `docs/Guide/a.md` → `docs/guide/b.md` causes a conflict even when the filenames differ. The plan also checks empty local directories.
+
+For deletions and renames, the updater keeps the original file beside the target until the transaction completes. The journal stores the filesystem identity of an installed file. Matching bytes alone cannot authorize rollback. If `update-recover` stops, save copies of the journal and disputed files outside the project. Compare them with the plan and move any unrelated additions to a safe location. For a replacement, restore the original state from a verified copy, including permissions, and retry `update-recover`. This also applies to older journals without installation evidence.
 
 After an interruption, run `update-recover`. A journal in the Git directory stores old and new file contents, POSIX permissions, started operations, and the filesystem identities of temporary files and directories. Rollback affects started actions and removes confirmed temporary files and empty directories. Unconfirmed temporary files, including those from previous updater versions, remain available for manual review. Recovery stops if it encounters an unrecorded file change, preserving that edit. An unfinished operation blocks another apply. The updater lock prevents concurrent runs. Symlinks and junctions in affected paths are rejected. If recovery completes and the report cannot be written, the console gives the result. Recovery covers an interrupted process. Network filesystems and power-loss durability have not been verified.

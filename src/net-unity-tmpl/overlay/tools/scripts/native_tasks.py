@@ -1,7 +1,6 @@
 """Build and test licensed Unity projects using the official Unity CLI."""
 
 import json
-import os
 import re
 import stat
 import subprocess
@@ -13,9 +12,10 @@ from time import monotonic
 from uuid import uuid4
 from xml.sax.saxutils import escape
 
+from build_inputs import verify_artifact_paths, verify_artifact_tree
 from build_output import staged_build
 from dotnet_solution import solution_projects
-from run_compose import command_timeout, run_command, stop_process_tree
+from run_compose import command_timeout, process_tree, run_command
 from template_paths import is_link
 from template_receipt import normalized_receipt
 from unity_credentials import (
@@ -103,12 +103,7 @@ def cli_run(arguments, env, log=None):
 def stream_cli(command, env, log, timeout):
     log.parent.mkdir(parents=True, exist_ok=True)
     deadline = monotonic() + timeout
-    group = (
-        {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
-        if os.name == "nt"
-        else {"start_new_session": True}
-    )
-    process = subprocess.Popen(
+    with process_tree(
         command,
         env=env,
         stdout=subprocess.PIPE,
@@ -116,34 +111,33 @@ def stream_cli(command, env, log, timeout):
         text=True,
         encoding="utf-8",
         errors="replace",
-        **group,
-    )
-    failures = []
+    ) as (process, stop):
+        failures = []
 
-    def consume():
+        def consume():
+            try:
+                with process.stdout, log.open("w", encoding="utf-8") as stream:
+                    for line in process.stdout:
+                        stream.write(sanitized(line, env))
+                        stream.flush()
+            except OSError as error:
+                failures.append(error)
+
+        reader = Thread(target=consume, daemon=True)
+        reader.start()
         try:
-            with process.stdout, log.open("w", encoding="utf-8") as stream:
-                for line in process.stdout:
-                    stream.write(sanitized(line, env))
-                    stream.flush()
-        except OSError as error:
-            failures.append(error)
-
-    reader = Thread(target=consume, daemon=True)
-    reader.start()
-    try:
-        process.wait(timeout=timeout)
-        reader.join(timeout=max(0, deadline - monotonic()))
-        if reader.is_alive():
-            raise subprocess.TimeoutExpired(command, timeout)
-        if failures:
-            raise failures[0]
-    except BaseException:
-        stop_process_tree(process)
-        process.wait(timeout=15)
-        reader.join(timeout=2)
-        raise
-    return subprocess.CompletedProcess(command, process.returncode)
+            process.wait(timeout=timeout)
+            reader.join(timeout=max(0, deadline - monotonic()))
+            if reader.is_alive():
+                raise subprocess.TimeoutExpired(command, timeout)
+            if failures:
+                raise failures[0]
+        except BaseException:
+            stop()
+            process.wait(timeout=15)
+            reader.join(timeout=2)
+            raise
+        return subprocess.CompletedProcess(command, process.returncode)
 
 
 def require_cli_version(env):
@@ -265,6 +259,10 @@ def build(project, copy, settings, env, run_id):
                         output_log.write(sanitized(line, env))
         if not player_complete(output, platform):
             raise ValueError(f"Unity CLI produced an incomplete player for {project}. See {log}.")
+        verify_artifact_tree(staging)
+        if platform == "android":
+            with zipfile.ZipFile(output) as package:
+                verify_artifact_paths(package.namelist())
     return f"Unity build {project}: {destination}. Logs: {folder}"
 
 

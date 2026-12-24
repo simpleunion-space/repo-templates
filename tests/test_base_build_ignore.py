@@ -11,7 +11,7 @@ class BaseBuildIgnoreTests(unittest.TestCase):
         template_root = Path(__file__).resolve().parents[1]
         ignore_source = template_root / "src" / "base-tmpl" / ".gitignore"
         with tempfile.TemporaryDirectory(
-            prefix="base-build-ignore-", dir=template_root / ".tmp"
+            prefix="base-build-ignore-", dir=template_root / "builds/tmp/tests"
         ) as temporary:
             root = Path(temporary)
             (root / ".gitignore").write_bytes(ignore_source.read_bytes())
@@ -27,6 +27,15 @@ class BaseBuildIgnoreTests(unittest.TestCase):
                 "nested/.aws/credentials",
                 "nested/.ssh/id_ed25519",
                 "nested/private.jks",
+                "nested/.VENV/private.txt",
+                "nested/.State/local.txt",
+                "nested/.pytest_cache/state",
+                "nested/.ruff_cache/state",
+                "nested/.vagrant/state",
+                "nested/Node_Modules/package.js",
+                "nested/.TMP/private.txt",
+                "nested/artifact.PYC",
+                "nested/artifact.EGG-INFO/PKG-INFO",
             ):
                 path = root / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -49,9 +58,26 @@ class BaseBuildIgnoreTests(unittest.TestCase):
                 "nested/.aws/credentials",
                 "nested/.ssh/id_ed25519",
                 "nested/private.jks",
+                "nested/.VENV/private.txt",
+                "nested/.State/local.txt",
+                "nested/.pytest_cache/state",
+                "nested/.ruff_cache/state",
+                "nested/.vagrant/state",
+                "nested/Node_Modules/package.js",
+                "nested/.TMP/private.txt",
+                "nested/artifact.PYC",
+                "nested/artifact.EGG-INFO/PKG-INFO",
             ):
                 result = subprocess.run(
-                    ["git", "check-ignore", "--quiet", "--no-index", relative],
+                    [
+                        "git",
+                        "-c",
+                        "core.ignorecase=false",
+                        "check-ignore",
+                        "--quiet",
+                        "--no-index",
+                        relative,
+                    ],
                     cwd=root,
                     capture_output=True,
                     text=True,
@@ -70,7 +96,15 @@ class BaseBuildIgnoreTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch()
                 result = subprocess.run(
-                    ["git", "check-ignore", "--quiet", "--no-index", relative],
+                    [
+                        "git",
+                        "-c",
+                        "core.ignorecase=false",
+                        "check-ignore",
+                        "--quiet",
+                        "--no-index",
+                        relative,
+                    ],
                     cwd=root,
                     capture_output=True,
                     text=True,

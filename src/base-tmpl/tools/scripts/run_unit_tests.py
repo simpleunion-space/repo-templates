@@ -5,6 +5,8 @@ import sys
 import unittest
 from pathlib import Path
 
+from template_paths import local_path
+
 NO_TESTS = 77
 ALL_SKIPPED = 78
 
@@ -15,10 +17,6 @@ class CompletedCases(unittest.TextTestResult):
     def addSuccess(self, test):
         self.completed = True
         super().addSuccess(test)
-
-    def addExpectedFailure(self, test, err):
-        self.completed = True
-        super().addExpectedFailure(test, err)
 
     def addSubTest(self, test, subtest, err):
         if err is None:
@@ -39,27 +37,29 @@ def run_module(path):
         return 1
     if result.completed:
         return 0
-    return ALL_SKIPPED if result.skipped else NO_TESTS
+    return ALL_SKIPPED if result.skipped or result.expectedFailures else NO_TESTS
 
 
-def run_project_tests(*, env=None):
-    modules = sorted(path for path in Path("tests").rglob("test_*.py") if path.is_file())
+def run_project_tests(*, env=None, invoke=None):
+    modules = sorted(
+        path for path in Path("tests").rglob("test_*.py")
+        if not local_path(path) and path.is_file()
+    )
     if not modules:
         return False
-    outcomes = set()
     for path in modules:
-        completed = subprocess.run(
-            [sys.executable, __file__, str(path.resolve())],
-            env=env,
-            check=False,
+        command = [__file__, str(path.resolve())]
+        completed = (
+            invoke(command) if invoke
+            else subprocess.run([sys.executable, *command], env=env, check=False)
         )
-        if completed.returncode not in {0, NO_TESTS, ALL_SKIPPED}:
-            completed.check_returncode()
-        outcomes.add(completed.returncode)
-    if 0 not in outcomes:
-        if ALL_SKIPPED in outcomes:
-            raise SystemExit("Found unittest cases under tests, but all cases were skipped.")
-        raise SystemExit("Found test_*.py files under tests, but unittest collected no tests.")
+        if completed.returncode == ALL_SKIPPED:
+            raise SystemExit(
+                f"No passing unittest cases in {path}: all cases were skipped or expected failures."
+            )
+        if completed.returncode == NO_TESTS:
+            raise SystemExit(f"Found test module {path}, but unittest collected no tests.")
+        completed.check_returncode()
     return True
 
 

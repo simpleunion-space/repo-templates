@@ -14,7 +14,7 @@ public sealed class Program
         var app = builder.Build();
         app.MapGet("/", () => "{{PRJ_NAME}} API is running.");
         app.MapGet("/health", () => global::Microsoft.AspNetCore.Http.Results.Ok(
-            new { status = "healthy", project = {{PROJECT_IDENTITY_EXPRESSION}} }));
+            new { status = "healthy", project = {{PROJECT_IDENTITY_EXPRESSION}}, component = "{{APIAPP_NAME}}" }));
         app.Run();
     }
 }

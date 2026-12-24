@@ -2,26 +2,75 @@ name: repo-template
 
 services:
   wheel:
+    environment:
+      TEMPLATE_EVIDENCE: ${TEMPLATE_EVIDENCE:-0}
+      TEMPLATE_EVIDENCE_DIR: ${TEMPLATE_EVIDENCE_DIR:-}
     build:
       context: .
       dockerfile: Dockerfile
     working_dir: /workspace
-    command: ["python3", "-m", "tools.scripts.ci_checks", "wheel"]
+    command: ["python3", "-m", "tools.checks.ci_checks", "wheel"]
     volumes:
       - ../..:/workspace:ro
-      - ../../reports:/workspace/reports
+      - type: bind
+        source: ../../.dockerignore
+        target: /workspace/${TEMPLATE_DOTENV_MASK:-.env}
+        read_only: true
+        bind:
+          create_host_path: false
+      - ../../builds/tmp:/workspace/builds/tmp
     tmpfs:
       - /tmp
-      - /workspace/.tmp:exec
+      - /workspace/builds/tmp/tests:exec
   browser:
+    environment:
+      TEMPLATE_EVIDENCE: ${TEMPLATE_EVIDENCE:-0}
+      TEMPLATE_EVIDENCE_DIR: ${TEMPLATE_EVIDENCE_DIR:-}
     build:
       context: .
       dockerfile: Dockerfile.browser
     working_dir: /workspace
-    command: ["python", "-m", "tools.scripts.ci_checks", "browser"]
+    command: ["python", "-m", "tools.checks.ci_checks", "browser"]
     volumes:
       - ../..:/workspace:ro
-      - ../../reports:/workspace/reports
+      - type: bind
+        source: ../../.dockerignore
+        target: /workspace/${TEMPLATE_DOTENV_MASK:-.env}
+        read_only: true
+        bind:
+          create_host_path: false
+      - ../../builds/tmp:/workspace/builds/tmp
     tmpfs:
       - /tmp
-      - /workspace/.tmp:exec
+      - /workspace/builds/tmp/tests:exec
+  pages:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    working_dir: /workspace
+    network_mode: none
+    command:
+      - jekyll
+      - build
+      - --safe
+      - --disable-disk-cache
+      - --source
+      - docs
+      - --destination
+      - site
+      - --baseurl
+      - /repo-templates
+    volumes:
+      - type: bind
+        source: ${TEMPLATE_PAGES_SOURCE:-../../docs}
+        target: /workspace/docs
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${TEMPLATE_PAGES_DESTINATION:-../../builds/tmp/pages-output}
+        target: /workspace/site
+        bind:
+          create_host_path: false
+    tmpfs:
+      - /tmp

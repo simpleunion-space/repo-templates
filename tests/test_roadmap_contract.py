@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class RoadmapContract(unittest.TestCase):
     def test_generate_and_inapplicable_public_targets(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as tmp:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as tmp:
             env = dict(os.environ, TEMP=tmp, TMP=tmp, TMPDIR=tmp, PYTHONDONTWRITEBYTECODE="1")
             out = Path(tmp) / "project"
             subprocess.run(

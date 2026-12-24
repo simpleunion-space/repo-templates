@@ -118,8 +118,61 @@ class RenamedContractTests(unittest.TestCase):
                 parents[profile["id"]] = profile["parentProfile"]
         self.assertEqual(parents, template_receipt.PROFILE_PARENTS)
 
+    def test_receipt_requires_new_profile_infrastructure_from_113(self):
+        profiles_and_versions = (
+            ("python", {"PythonVersion": "3.12"}),
+            ("mkdocs-site", {"PythonVersion": "3.12"}),
+            (
+                "net-unity",
+                {
+                    "DotnetSdkVersion": "10.0.302",
+                    "TargetFramework": "net10.0",
+                    "UnityVersion": "6000.3.28f1",
+                },
+            ),
+        )
+        for profile, versions in profiles_and_versions:
+            generation = {
+                "mode": "profiles",
+                "name": "Demo",
+                "profiles": [profile],
+                "versions": versions,
+            }
+            applied = template_receipt.expected_profiles(generation)
+            required = template_receipt.minimum_contract(
+                generation, False, applied, release_numbers=(1, 1, 3)
+            )
+            receipt = {
+                "schemaVersion": 1,
+                "source": "release",
+                "templates": [{"profile": name, "version": "1.1.3"} for name in sorted(applied)],
+                "generation": generation,
+                "contract": {
+                    "pathRequirements": [
+                        {"path": path, "kind": kind, "status": "required"}
+                        for path, kind in required.items()
+                    ]
+                },
+            }
+            self.assertEqual(receipt, template_receipt.normalized_receipt(receipt))
+            for path in template_receipt.PROFILE_FILES_113[profile]:
+                with self.subTest(profile=profile, path=path):
+                    invalid = deepcopy(receipt)
+                    invalid["contract"]["pathRequirements"] = [
+                        row
+                        for row in invalid["contract"]["pathRequirements"]
+                        if row["path"] != path
+                    ]
+                    with self.assertRaisesRegex(
+                        ValueError, "Missing required profile path requirement"
+                    ):
+                        template_receipt.normalized_receipt(invalid)
+                    for entry in invalid["templates"]:
+                        entry["version"] = "1.1.2"
+                    self.assertEqual(invalid, template_receipt.normalized_receipt(invalid))
+
     def test_generated_verifier_rejects_unresolved_legacy_token(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             output = Path(temporary) / "project"
             result = subprocess.run(
                 [
@@ -153,7 +206,9 @@ class RenamedContractTests(unittest.TestCase):
 
 class GitWorktreeTests(unittest.TestCase):
     def setup_paths(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=ROOT / ".tmp"))).resolve()
+        root = Path(
+            self.enterContext(tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests"))
+        ).resolve()
         checkout = root / "checkout"
         checkout.mkdir()
         return root, checkout
@@ -233,13 +288,15 @@ class GitWorktreeTests(unittest.TestCase):
         verify_template.verify_git(checkout)
 
         (checkout / "README.md").write_text("trailing space \n", encoding="utf-8")
-        with self.assertRaises(subprocess.CalledProcessError) as unstaged:
+        with self.assertRaisesRegex(ValueError, "trailing whitespace") as unstaged:
             verify_template.verify_git(checkout)
-        self.assertEqual(["diff", "--check"], unstaged.exception.cmd[-2:])
+        self.assertIsInstance(unstaged.exception.__cause__, subprocess.CalledProcessError)
+        self.assertEqual(["diff", "--check"], unstaged.exception.__cause__.cmd[-2:])
         self.git(checkout, "add", "README.md")
-        with self.assertRaises(subprocess.CalledProcessError) as staged:
+        with self.assertRaisesRegex(ValueError, "trailing whitespace") as staged:
             verify_template.verify_git(checkout)
-        self.assertEqual(["diff", "--cached", "--check"], staged.exception.cmd[-3:])
+        self.assertIsInstance(staged.exception.__cause__, subprocess.CalledProcessError)
+        self.assertEqual(["diff", "--cached", "--check"], staged.exception.__cause__.cmd[-3:])
 
     def test_malformed_link_fails(self):
         _, checkout = self.setup_paths()

@@ -13,7 +13,7 @@ from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree
 
 if __package__:
-    from ..scripts import template_paths
+    from ..scripts import template_paths, template_receipt
     from . import release
     from .manifest import (
         DEFAULT_VERSIONS,
@@ -33,7 +33,7 @@ else:
         validate_versions,
         write_manifest,
     )
-    from scripts import template_paths
+    from scripts import template_paths, template_receipt
 
 CATALOG = Path(__file__).resolve().parents[2]
 NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
@@ -57,201 +57,14 @@ PYTHON_PROFILES = {
 RESERVED = {"con", "prn", "aux", "nul"} | {
     f"{prefix}{number}" for prefix in ("com", "lpt") for number in range(1, 10)
 }
-DOTNET_RESERVED = frozenset(
-    [
-        "abstract",
-        "addhandler",
-        "addressof",
-        "alias",
-        "andalso",
-        "as",
-        "assembly",
-        "async",
-        "await",
-        "base",
-        "bool",
-        "boolean",
-        "break",
-        "byte",
-        "byref",
-        "byval",
-        "call",
-        "case",
-        "catch",
-        "char",
-        "checked",
-        "class",
-        "const",
-        "continue",
-        "decimal",
-        "declare",
-        "default",
-        "delegate",
-        "dim",
-        "do",
-        "double",
-        "each",
-        "else",
-        "elseif",
-        "end",
-        "enum",
-        "erase",
-        "error",
-        "event",
-        "explicit",
-        "extern",
-        "false",
-        "finally",
-        "fixed",
-        "float",
-        "for",
-        "foreach",
-        "friend",
-        "function",
-        "get",
-        "gettype",
-        "global",
-        "goto",
-        "handles",
-        "if",
-        "implements",
-        "implicit",
-        "imports",
-        "in",
-        "inherits",
-        "int",
-        "integer",
-        "interface",
-        "internal",
-        "is",
-        "let",
-        "lib",
-        "like",
-        "lock",
-        "long",
-        "loop",
-        "me",
-        "mod",
-        "module",
-        "mustinherit",
-        "mustoverride",
-        "mybase",
-        "myclass",
-        "namespace",
-        "new",
-        "next",
-        "not",
-        "nothing",
-        "object",
-        "operator",
-        "option",
-        "or",
-        "orelse",
-        "out",
-        "overloads",
-        "overrides",
-        "params",
-        "partial",
-        "private",
-        "property",
-        "protected",
-        "public",
-        "readonly",
-        "ref",
-        "return",
-        "sbyte",
-        "sealed",
-        "select",
-        "set",
-        "shadows",
-        "shared",
-        "short",
-        "single",
-        "static",
-        "step",
-        "stop",
-        "string",
-        "struct",
-        "structure",
-        "sub",
-        "switch",
-        "synclock",
-        "then",
-        "this",
-        "throw",
-        "true",
-        "try",
-        "typeof",
-        "uint",
-        "ulong",
-        "unchecked",
-        "unsafe",
-        "ushort",
-        "using",
-        "virtual",
-        "void",
-        "volatile",
-        "wend",
-        "when",
-        "while",
-        "with",
-        "withevents",
-        "writeonly",
-        "yield",
-        "console",
-        "system",
-        "program",
-        "task",
-        "path",
-    ]
-)
 
 
 def valid_name(value):
     return bool(NAME.fullmatch(value)) and value.casefold() not in RESERVED
 
 
-def filesystem_path(path):
-    """Resolve aliases, then use Windows extended-length paths for filesystem calls."""
-    resolved = os.path.realpath(os.fspath(path))
-    if os.name == "nt" and not resolved.startswith("\\\\?\\"):
-        if resolved.startswith("\\\\"):
-            resolved = "\\\\?\\UNC\\" + resolved[2:]
-        else:
-            resolved = "\\\\?\\" + resolved
-    return Path(resolved)
-
-
-def strict_entries(root, *, excluded=None):
-    """List all entries; never turn a failed stat or directory read into absence."""
-    if template_paths.is_link(Path(root).lstat()):
-        raise ValueError(f"Link or reparse point is unsupported: {root}")
-    root = filesystem_path(root)
-    result = []
-
-    def visit(directory):
-        with os.scandir(directory) as entries:
-            for entry in entries:
-                path = Path(entry.path)
-                relative = PurePosixPath(path.relative_to(root).as_posix())
-                if excluded is not None and excluded(relative):
-                    continue
-                info = entry.stat(follow_symlinks=False)
-                if template_paths.is_link(info):
-                    raise ValueError(f"Link or reparse point is unsupported: {path}")
-                if stat.S_ISDIR(info.st_mode):
-                    result.append(path)
-                    visit(path)
-                elif stat.S_ISREG(info.st_mode):
-                    result.append(path)
-                else:
-                    raise ValueError(f"Special file is unsupported: {path}")
-
-    root_info = root.lstat()
-    if not stat.S_ISDIR(root_info.st_mode) or template_paths.is_link(root_info):
-        raise ValueError(f"Invalid root directory: {root}")
-    visit(root)
-    return result
+filesystem_path = template_paths.filesystem_path
+strict_entries = template_paths.strict_entries
 
 
 def publish_new(source, destination):
@@ -360,7 +173,7 @@ def render_python(project, components, initial, scratch, versions):
             source = initial / kind / folder
             target = originals / kind / folder
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(source, target)
+            release.rename(source, target)
         names = [name.lower() for kind, name in components if kind == profile]
         for suffix, label in (("", "Пути к компонентам"), ("_EN", "Component directories")):
             doc = initial / f"docs/profiles/{profile}{suffix}.md"
@@ -466,7 +279,10 @@ def render_unity(project, names, initial, scratch, versions):
             shutil.copytree(rendered / folder / name, target)
         asset_root = initial / "src" / name
         guids = []
-        for meta in asset_root.rglob("*.meta"):
+        entries = strict_entries(asset_root)
+        for meta in entries:
+            if not meta.is_file() or meta.suffix != ".meta":
+                continue
             found = re.findall(rb"(?m)^guid: ([0-9a-f]{32})\r?$", meta.read_bytes())
             if len(found) != 1:
                 raise ValueError(f"Invalid Unity metadata: {meta}")
@@ -483,9 +299,7 @@ def render_unity(project, names, initial, scratch, versions):
             raise ValueError("Unity asset GUID collision")
         all_guids.update(mapping.values())
         pattern = re.compile(b"|".join(map(re.escape, mapping)))
-        for path in asset_root.rglob("*"):
-            if path.is_symlink():
-                raise ValueError(f"Unexpected Unity symlink: {path}")
+        for path in entries:
             if path.is_file():
                 content = path.read_bytes()
                 replaced = pattern.sub(
@@ -599,8 +413,8 @@ def generate(project, components, destination, versions=None):
         )
     for _, name in components:
         require_component_dir(name, branch, "COMPONENTS")
-    if "net" in branches and any(name.casefold() in DOTNET_RESERVED for _, name in components):
-        raise ValueError("A .NET component name conflicts with a language or framework identifier")
+    if "net" in branches:
+        template_receipt.require_net_components(name for _, name in components)
     if len({re.sub(r"_+", "_", n.casefold()) for _, n in components}) != len(components):
         raise ValueError("Component names must be unique, ignoring case")
     if any(p == "net-unity" for p, _ in components) and any(
@@ -609,12 +423,12 @@ def generate(project, components, destination, versions=None):
         raise ValueError("A component name conflicts with the Unity placeholder project path")
     versions = versions or DEFAULT_VERSIONS
     validate_versions(versions, branches)
-    destination = Path(destination).absolute()
+    destination = filesystem_path(destination)
     if destination.exists() or destination.is_symlink():
         raise ValueError("Destination must not exist")
     destination.parent.mkdir(parents=True, exist_ok=True)
     # A sibling makes the final rename stay on the same filesystem.
-    with tempfile.TemporaryDirectory(prefix=".named-tmpl-", dir=destination.parent) as temp:
+    with tempfile.TemporaryDirectory(prefix=".tn-", dir=destination.parent) as temp:
         scratch = Path(temp)
         if "python" in branches:
             initial = scratch / "result"

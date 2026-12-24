@@ -11,10 +11,10 @@ Create repositories with shared Make commands and profiles for .NET, Python, doc
 
 ## Quick start
 
-Run this from the catalog root with Make and Python 3.12. Checks in the generated repository require Docker Compose.
+Run this from the catalog root with Make and Python 3.11 or later. Checks in the generated repository require Docker Compose.
 
 ```shell
-make -f make/Makefile generate PROFILE=base NAME=Demo DESTINATION=.tmp/demo
+make -f make/Makefile generate PROFILE=base NAME=Demo DESTINATION=builds/demo
 ```
 
 ## Common tasks

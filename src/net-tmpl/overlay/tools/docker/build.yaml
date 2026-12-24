@@ -13,4 +13,10 @@ services:
       TEMPLATE_BUILD_CONFIGURATION: ${TEMPLATE_BUILD_CONFIGURATION:-Debug}
     volumes:
       - ../..:/workspace
+      - type: bind
+        source: ../../.dockerignore
+        target: "/workspace/${TEMPLATE_DOTENV_MASK:?Use make -f make/Makefile}"
+        read_only: true
+        bind:
+          create_host_path: false
 # {{COMPOSE_PROFILE_SERVICES}}

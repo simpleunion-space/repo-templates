@@ -1,13 +1,17 @@
 """Exercise .NET and Python coverage inventories, evidence and aggregation."""
 
 import importlib.util
+import io
 import json
 import os
 import subprocess
 import sys
+import tarfile
 import tempfile
+import tomllib
 import unittest
 import xml.etree.ElementTree as ET
+import zipfile
 from contextlib import chdir
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
@@ -15,9 +19,10 @@ from unittest.mock import patch
 
 from tools.generators.generate_repository import build_tree
 from tools.generators.manifest import DEFAULT_VERSIONS
+from tools.scripts import build_output
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRATCH = ROOT / ".tmp" / "coverage-unit-tests"
+SCRATCH = ROOT / "builds/tmp/tests" / "coverage-unit-tests"
 PYTHON_GATE = ROOT / "src/python-tmpl/overlay/tools/coverage/gate.py"
 NET_GATE = ROOT / "src/net-tmpl/overlay/tools/coverage/gate.py"
 MERGER = ROOT / "src/net-tmpl/overlay/tools/coverage/merge.py"
@@ -91,6 +96,35 @@ class CoverageIntegrationTests(unittest.TestCase):
                 ),
             )
         self.assertIn("-p:Configuration=Debug", run.call_args.args[0])
+
+    def test_dotnet_projects_in_one_component_have_separate_build_outputs(self):
+        first = PurePosixPath("src/Component/First.csproj")
+        second = PurePosixPath("src/Component/Second.csproj")
+        selected = {first: ("Debug", "AnyCPU"), second: ("Debug", "AnyCPU")}
+        resolver = SimpleNamespace(
+            solution_projects=lambda *_: [first, second],
+            solution_configurations=lambda *_: selected,
+        )
+        with patch.dict(sys.modules, {"build_output": build_output, "dotnet_solution": resolver}):
+            builder = load_script("net_build", "src/net-tmpl/overlay/tools/scripts/build.py")
+
+        def build(command, **_):
+            if command[:2] == ["dotnet", "build"]:
+                target = Path(command[command.index("--output") + 1])
+                (target / "Same.dll").write_text(command[2], encoding="utf-8")
+
+        with (
+            chdir(self.root),
+            patch.dict(
+                os.environ,
+                {"TEMPLATE_BUILD_CONFIGURATION": "Debug", "TEMPLATE_BUILD_OUTPUT": "builds"},
+            ),
+            patch.object(builder.subprocess, "run", side_effect=build),
+        ):
+            builder.main()
+        output = self.root / "builds/Component/debug"
+        self.assertEqual(first.as_posix(), (output / "First.csproj/Same.dll").read_text())
+        self.assertEqual(second.as_posix(), (output / "Second.csproj/Same.dll").read_text())
 
     def test_dotnet_cache_filter_applies_only_next_to_a_project(self):
         resolver = load_script("solution", "src/net-tmpl/overlay/tools/scripts/dotnet_solution.py")
@@ -211,6 +245,111 @@ class CoverageIntegrationTests(unittest.TestCase):
         props.write_text(original.replace("net10.0", "net9.0"), encoding="utf-8")
         self.assertIn(b"TargetFramework differs", verify().stderr)
 
+    def test_receipt_rejects_malformed_or_detached_net_component_names(self):
+        from tools.generators.manifest import replay_arguments
+        from tools.scripts.template_receipt import normalized_receipt
+
+        project = self.root / "receipt-net"
+        build_tree(ROOT, ["net-apiapp", "net-workerapp"], "Acme", project, DEFAULT_VERSIONS)
+        record = project / "templates.json"
+        receipt = json.loads(record.read_text(encoding="utf-8"))
+        self.assertEqual(receipt, normalized_receipt(receipt))
+        for name in ("Sales-App", "class", "Other.Api", "Acme.WorkerApp"):
+            with self.subTest(name=name):
+                receipt["generation"]["apiappName"] = name
+                record.write_text(json.dumps(receipt), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "apiappName|Duplicate"):
+                    normalized_receipt(receipt)
+                with self.assertRaises(ValueError):
+                    replay_arguments(receipt)
+                result = subprocess.run(
+                    [sys.executable, "-B", "tools/scripts/verify_template.py"],
+                    cwd=project,
+                    check=False,
+                    capture_output=True,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertRegex(result.stderr.decode(), "apiappName|Duplicate")
+
+    def test_net_verify_checks_central_nuget_and_installed_sdk(self):
+        project = self.root / "pins-net"
+        build_tree(ROOT, ["net-library"], "Demo", project, DEFAULT_VERSIONS)
+        scripts = project / "tools/scripts"
+        with patch.object(sys, "path", [str(scripts), *sys.path]):
+            check = load_script("verify_pins", scripts / "verify.py")
+        sdk = check.verify_versions(project)
+        check.verify_sdk(project, sdk, sdk["version"])
+        check.verify_sdk(project, sdk, "10.0.999")
+        for selected in ("9.0.900", "11.0.100", "10.0.001", "10.0.400-preview"):
+            with self.subTest(selected=selected), self.assertRaisesRegex(ValueError, "SDK"):
+                check.verify_sdk(project, sdk, selected)
+        with self.assertRaisesRegex(ValueError, "conflicts"):
+            check.verify_sdk(project, dict(sdk, rollForward="disable"), "10.0.999")
+        dockerfile = project / "tools/docker/Dockerfile.sdk"
+        dockerfile.write_text("FROM mcr.microsoft.com/dotnet/sdk:latest", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "SDK image"):
+            check.verify_sdk(project, sdk, sdk["version"])
+
+        component = project / "src/Demo.Core/Demo.Core.csproj"
+        component.write_text('<Project><PackageReference Include="Fake" /></Project>', "utf-8")
+        with self.assertRaisesRegex(ValueError, "NuGet version for Fake"):
+            check.verify_packages(project, [component])
+        inventory = project / "Directory.Packages.props"
+        for version in ("[1.2.3,2.0.0)", "2.0.0", "latest", "1.*"):
+            inventory.write_text(
+                "<Project><PropertyGroup><ManagePackageVersionsCentrally>true"
+                "</ManagePackageVersionsCentrally></PropertyGroup><ItemGroup>"
+                f'<PackageVersion Include="Fake" Version="{version}"/></ItemGroup></Project>',
+                "utf-8",
+            )
+            if version in ("latest", "1.*"):
+                with self.assertRaisesRegex(ValueError, "central NuGet"):
+                    check.verify_packages(project, [component])
+            else:
+                check.verify_packages(project, [component])
+
+    def test_net_foundation_alone_can_skip_build_and_tests(self):
+        project = self.root / "cli"
+        build_tree(ROOT, ["net-cliapp"], "Demo", project, DEFAULT_VERSIONS)
+        scripts = project / "tools/scripts"
+        with patch.object(sys, "path", [str(scripts), *sys.path]):
+            build = load_script("build_cli", scripts / "build.py")
+        cli = PurePosixPath("src/Demo.CliApp/Demo.CliApp.csproj")
+        test = PurePosixPath("tests/Demo.CliApp/Demo.CliApp.Tests.csproj")
+        skeleton = self.root / "empty"
+        build_tree(ROOT, ["net"], "Demo", skeleton, DEFAULT_VERSIONS)
+        with (
+            patch.object(build, "solution_configurations", return_value={}),
+            patch.object(build, "solution_projects", return_value=[]) as projects,
+            patch.object(sys, "path", [str(scripts), *sys.path]),
+        ):
+            with chdir(skeleton):
+                self.assertEqual(77, build.main())
+            with chdir(project), self.assertRaisesRegex(ValueError, "Demo.CliApp"):
+                build.main()
+            projects.return_value = [cli, test]
+            with self.assertRaisesRegex(ValueError, "Demo.CliApp"):
+                build.main()
+        resolver = SimpleNamespace(
+            solution_projects=lambda _: [cli, test],
+            solution_configurations=lambda *_: {test: ("Debug", "AnyCPU")},
+            project_output=None,
+        )
+        with (
+            chdir(project),
+            patch.dict(sys.modules, {"dotnet_solution": resolver}),
+            patch.object(net_runner.subprocess, "run") as process,
+        ):
+            with self.assertRaisesRegex(ValueError, "Demo.CliApp"):
+                net_runner.main("Demo.slnx")
+            resolver.solution_configurations = lambda *_: {}
+            with self.assertRaisesRegex(ValueError, "Demo.CliApp"):
+                net_runner.main("Demo.slnx")
+            process.assert_not_called()
+        resolver.solution_projects = lambda _: []
+        with chdir(skeleton), patch.dict(sys.modules, {"dotnet_solution": resolver}):
+            self.assertEqual(77, net_runner.main("Demo.slnx"))
+
     def test_net_runner_does_not_execute_stale_binaries_of_disabled_projects(self):
         source = PurePosixPath("src/App/App.csproj")
         test = PurePosixPath("tests/App.Tests/App.Tests.csproj")
@@ -303,36 +442,135 @@ class CoverageIntegrationTests(unittest.TestCase):
         config.write_text('[project]\nname = "demo"\n', encoding="utf-8")
         self.assertIn(b"project.version", verify().stderr)
 
+    def test_python_verify_rejects_mismatched_metadata_versions_and_local_dependencies(self):
+        project = self.root / "python-metadata"
+        build_tree(ROOT, ["python-apiapp", "python-library"], "Demo", project, DEFAULT_VERSIONS)
+        config = project / "src/apiapp/pyproject.toml"
+        original = config.read_text(encoding="utf-8")
+
+        def verify():
+            return subprocess.run(
+                [sys.executable, "-B", "tools/scripts/verify.py"],
+                cwd=project,
+                check=False,
+                capture_output=True,
+            )
+
+        self.assertEqual(0, verify().returncode)
+        for old, new, diagnostic in (
+            ('version = "0.1.0"', 'version = "not-a-version"', b"project.version"),
+            ('requires-python = ">=3.12"', 'requires-python = ">=3.0"', b"project.requires-python"),
+            ("Django>=5.2,<6", "Django", b"versioned requirement"),
+            ('"demo-library==0.1.0",', "", b"compatible dependency"),
+            ('name = "demo-apiapp"', 'name = "DEMO_library"', b"Duplicate normalized"),
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                self.assertIn(old, original)
+                config.write_text(original.replace(old, new), encoding="utf-8")
+                result = verify()
+                self.assertNotEqual(0, result.returncode, result.stdout)
+                self.assertIn(diagnostic, result.stderr)
+        config.write_text(original, encoding="utf-8")
+        root_config = project / "pyproject.toml"
+        root_config.write_text(
+            root_config.read_text(encoding="utf-8").replace(
+                'target-version = "py312"', 'target-version = "py313"'
+            ),
+            encoding="utf-8",
+        )
+        self.assertIn(b"Ruff target", verify().stderr)
+
+    def test_wheel_and_sdist_cannot_add_an_undeclared_dependency(self):
+        with patch.object(sys, "path", [str(ROOT / "src/base-tmpl/tools/scripts"), *sys.path]):
+            module = load_script(
+                "metadata_policy", "src/python-tmpl/overlay/tools/scripts/package_metadata.py"
+            )
+        dependency = 'dep>=1; python_version < "3.13"'
+        expected = module.package(
+            "demo",
+            "1.0",
+            ">=3.12",
+            [dependency],
+            "source",
+            extras={"dev_tools": ["pytest>=8", dependency]},
+        )
+        requires = [
+            dependency,
+            'pytest>=8; extra == "dev-tools"',
+            f'{dependency} and extra == "dev-tools"',
+        ]
+        for extension in ("whl", "tar.gz"):
+            with self.subTest(extension=extension):
+                actual = module.package("demo", "1.0", ">=3.12", requires, extension)
+                module.compare_artifact(expected, actual, extension)
+                extra = module.package("demo", "1.0", ">=3.12", [*requires, "rogue>=1"], extension)
+                with self.assertRaisesRegex(ValueError, "metadata differs"):
+                    module.compare_artifact(expected, extra, extension)
+
     def test_python_package_checks_install_both_formats_in_fresh_environments(self):
         project = self.root / "generated-python"
         build_tree(ROOT, ["python-apiapp", "python-library"], "Demo", project, DEFAULT_VERSIONS)
 
         def build(project_path, output):
-            for suffix in (".whl", ".tar.gz"):
-                (output / (project_path.name + suffix)).write_bytes(b"artifact fixture")
+            data = tomllib.loads((project_path / "pyproject.toml").read_text(encoding="utf-8"))[
+                "project"
+            ]
+            metadata = (
+                f"Name: {data['name']}\nVersion: {data['version']}\n"
+                f"Requires-Python: {data['requires-python']}\n"
+                + "".join(f"Requires-Dist: {requirement}\n" for requirement in data["dependencies"])
+            ).encode()
+            with zipfile.ZipFile(output / (project_path.name + ".whl"), "w") as wheel:
+                wheel.writestr("component.dist-info/METADATA", metadata)
+            with tarfile.open(output / (project_path.name + ".tar.gz"), "w:gz") as source:
+                item = tarfile.TarInfo("component/PKG-INFO")
+                item.size = len(metadata)
+                source.addfile(item, io.BytesIO(metadata))
 
-        with patch.dict(sys.modules, {"build": SimpleNamespace(build_distributions=build)}):
+        with (
+            patch.dict(sys.modules, {"build": SimpleNamespace(build_distributions=build)}),
+            patch.object(sys, "path", [str(project / "tools/scripts"), *sys.path]),
+        ):
             checks = load_script("package_checks", "src/python-tmpl/overlay/tools/scripts/tests.py")
+        constrained = []
+
+        def capture(command, **_):
+            if command[1:4] == ["-m", "pip", "install"] and "--constraint" in command:
+                file = Path(command[command.index("--constraint") + 1])
+                constrained.append(file.read_text(encoding="utf-8"))
+
         with (
             chdir(project),
             patch.dict(os.environ, {"PYTHONPATH": str(project / "src")}),
-            patch.object(checks.subprocess, "run") as process,
+            patch.object(checks.subprocess, "run", side_effect=capture) as process,
         ):
             checks.verify_packages([Path("src/apiapp"), Path("src/library")])
         installs = [
             call for call in process.call_args_list if call.args[0][1:4] == ["-m", "pip", "install"]
         ]
-        self.assertEqual(2, len(installs))
-        expected = ((("wheels", ".whl")), (("sdists", ".tar.gz")))
-        for install, (directory, suffix) in zip(installs, expected, strict=True):
-            self.assertEqual(directory, install.kwargs["cwd"].name)
+        self.assertEqual(8, len(installs))
+        isolated = [call for call in installs if "--constraint" in call.args[0]]
+        self.assertEqual(4, len(isolated))
+        self.assertEqual(
+            {"apiapp.whl", "library.whl", "apiapp.tar.gz", "library.tar.gz"},
+            {Path(call.args[0][-1]).name for call in isolated},
+        )
+        self.assertEqual(4, len({install.kwargs["cwd"] for install in isolated}))
+        for install, constraint in zip(isolated, constrained, strict=True):
             self.assertNotIn("PYTHONPATH", install.kwargs["env"])
-            self.assertEqual(
-                {"apiapp" + suffix, "library" + suffix},
-                {Path(argument).name for argument in install.args[0][-2:]},
-            )
+            self.assertIn("--find-links", install.args[0])
+            other = "library" if "apiapp" in Path(install.args[0][-1]).name else "apiapp"
+            self.assertIn(other, constraint)
+            self.assertNotIn("pytest", install.args[0])
+        for offset in range(0, len(installs), 2):
+            self.assertIn("--constraint", installs[offset].args[0])
+            self.assertNotIn("--constraint", installs[offset + 1].args[0])
+        smoke = [
+            call for call in process.call_args_list if call.args[0][1:3] == ["-c", checks.SMOKE]
+        ]
+        self.assertEqual(4, len(smoke))
         suites = [call for call in process.call_args_list if call.args[0][1:3] == ["-m", "pytest"]]
-        self.assertEqual(2, len(suites))
+        self.assertEqual(4, len(suites))
         self.assertTrue(all("--import-mode=importlib" in call.args[0] for call in suites))
 
     def test_mkdocs_verify_allows_a_single_language_and_requires_runtime_dockerfile(self):
@@ -357,16 +595,57 @@ class CoverageIntegrationTests(unittest.TestCase):
         (project / "tools/docker/Dockerfile.runtime").unlink()
         self.assertIn(b"Dockerfile.runtime", verify().stderr)
 
+    def test_roadmap_recurses_into_nonpackages_but_ignores_local_state(self):
+        project = self.root / "roadmap"
+        build_tree(ROOT, ["roadmap"], "Demo", project, DEFAULT_VERSIONS)
+        # Exercise discovery and the real gate without the profile image's Markdown parser.
+        (project / "tests").rename(project / "starter-tests")
+        (project / "tests").mkdir()
+        (project / "tools/scripts/check-roadmap.py").write_text(
+            "def valid(value):\n    if value: return True\n    return False\n"
+        )
+        (project / "tests/test_roadmap.py").write_text(
+            "import runpy, unittest\n"
+            "valid = runpy.run_path('tools/scripts/check-roadmap.py')['valid']\n"
+            "class Validator(unittest.TestCase):\n"
+            "    def test_both(self): self.assertTrue(valid(1) and not valid(0))\n"
+        )
+        checks = project / "tests" / "feature"
+        failure = (
+            "import unittest\nclass TestNested(unittest.TestCase):\n"
+            "    def test_nested(self): self.fail('nested test ran')\n"
+        )
+        for folder in (".venv", ".tmp", ".pytest_cache"):
+            directory = checks / folder
+            directory.mkdir(parents=True)
+            (directory / "test_ignored.py").write_text("raise AssertionError('local state')\n")
+        command = [sys.executable, "-B", "tools/scripts/tests.py"]
+        (checks / "test_real.py").write_text(failure)
+        result = subprocess.run(command, cwd=project, capture_output=True, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"nested test ran", result.stdout)
+        self.assertNotIn(b"local state", result.stdout + result.stderr)
+        (checks / "test_real.py").write_text(
+            failure.replace("self.fail('nested test ran')", "pass")
+        )
+        passed = subprocess.run(command, cwd=project, capture_output=True, check=False)
+        self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
+
     def test_roadmap_keeps_evidence_when_coverage_collection_fails(self):
-        script = load_script("roadmap_tests", "src/roadmap-tmpl/overlay/tools/scripts/tests.py")
+        project = self.root / "roadmap"
+        build_tree(ROOT, ["roadmap"], "Demo", project, DEFAULT_VERSIONS)
+        with patch.object(sys, "path", [str(project / "tools/scripts"), *sys.path]):
+            script = load_script("roadmap_tests", project / "tools/scripts/tests.py")
         with (
-            chdir(self.root),
+            chdir(project),
             patch.object(
-                subprocess, "run", return_value=SimpleNamespace(returncode=1, stdout="failed\n")
+                subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 1, stdout="failed\n"),
             ),
         ):
             self.assertEqual(1, script.main())
-        (log,) = (self.root / ".tmp").glob("roadmap-coverage-*/check.log")
+        (log,) = (project / ".tmp").glob("roadmap-coverage-*/check.log")
         self.assertIn("failed\n", log.read_text(encoding="utf-8"))
 
     def test_net_runner_inventory_accepts_additional_razor_source_globs(self):

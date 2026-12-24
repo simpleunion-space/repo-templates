@@ -9,3 +9,5 @@
 Проверка покрытия и её ограничения описаны в [coverage.md](coverage.md).
 
 `verify` сверяет версию SDK в `global.json` и базовый Target Framework в `Directory.Build.props` с параметрами генерации в `templates.json`. Если проект меняет базовые версии, обновите соответствующие параметры записи. Сохраняется возможность переопределять свойства отдельных проектов.
+
+`verify` проверяет имена компонентов и пути из `templates.json`, версии NuGet в проектах и `Directory.Packages.props`, а также тег SDK в Dockerfile. Версия от `dotnet --version` должна удовлетворять политике `rollForward` в `global.json`. Для стандартного `latestFeature` допустим более новый SDK в пределах той же ветки major.minor.

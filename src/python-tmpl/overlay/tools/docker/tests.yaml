@@ -9,5 +9,11 @@ services:
     command: ["python", "tools/scripts/tests.py"]
     volumes:
       - ../..:/workspace
+      - type: bind
+        source: ../../.dockerignore
+        target: "/workspace/${TEMPLATE_DOTENV_MASK:?Use make -f make/Makefile}"
+        read_only: true
+        bind:
+          create_host_path: false
     tmpfs:
       - /workspace/.tmp/python-package-scratch:exec

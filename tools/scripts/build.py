@@ -3,13 +3,13 @@
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 if __package__:
-    from .build_output import build_directory, staged_outputs
+    from .build_output import build_directory
 else:
-    from build_output import build_directory, staged_outputs
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from tools.scripts.build_output import build_directory
 
 COMPONENTS = ("catalog", "site")
 
@@ -17,14 +17,24 @@ COMPONENTS = ("catalog", "site")
 def build_from_make(root):
     """Select files using host Git, including when a container cannot see worktree metadata."""
     from tools.build_catalog import catalog_paths, validate_catalog
-    from tools.scripts.release_config import without_publication_credentials
-    from tools.scripts.template_paths import checked_path
+    from tools.release.release_config import without_publication_credentials
+    from tools.scripts.layout import migrate, session_directory
+    from tools.scripts.run_compose import write_report
 
-    entries = catalog_paths(root)
-    validate_catalog(entries)
-    scratch = checked_path(root, (".tmp",))
-    scratch.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="catalog-inputs-", dir=scratch) as temporary:
+    migrate(root)
+    try:
+        entries = catalog_paths(root)
+        validate_catalog(entries)
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+        # Host-side Git selection can fail before the Compose runner starts.
+        write_report(
+            None,
+            "build",
+            f"# build\n\nStatus: **FAIL**\n\nExit code: 1\n\n- Catalog input selection: {error}\n",
+            root=root,
+        )
+        raise
+    with session_directory(root, "inputs-") as temporary:
         selection = Path(temporary) / "paths"
         selection.write_bytes(("\0".join(entries) + "\0").encode("utf-8"))
         env = without_publication_credentials(os.environ)
@@ -51,21 +61,25 @@ def build_destinations(output, configuration):
     destinations = {}
     for component in COMPONENTS:
         parent = output / component
-        build_directory(parent)
-        destination = parent / configuration.lower()
-        if destination.exists() or destination.is_symlink() or destination.is_junction():
-            build_directory(destination)
-        destinations[component] = destination
+        if parent.exists() or parent.is_symlink():
+            build_directory(parent)
+            if any((parent / name).exists() for name in ("debug", "release")):
+                raise ValueError("Run layout-migrate before replacing previous builds")
+        destinations[component] = parent
     return destinations
 
 
 def main():
+    from tools.scripts.layout import staged_results
+
     configuration = os.environ.get("TEMPLATE_BUILD_CONFIGURATION", "Debug")
     if configuration not in {"Debug", "Release"}:
         raise ValueError("Unsupported build configuration")
     output = Path.cwd().resolve() / "builds"
+    build_directory(output)
+    build_directory(output / "tmp")
     destinations = build_destinations(output, configuration)
-    with staged_outputs(output / f".catalog-{configuration.lower()}.build", destinations) as stage:
+    with staged_results(output / "tmp/catalog", destinations) as stage:
         arguments = [sys.executable, "-m", "tools.build_catalog", "--output-dir", stage / "catalog"]
         if selection := os.environ.get("TEMPLATE_CATALOG_INPUTS"):
             arguments.extend(("--inputs-file", selection))

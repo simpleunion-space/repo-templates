@@ -10,6 +10,8 @@ lang: ru
 
 Область измерения — Python-файлы в `tools/`, включая сборщик каталога, генератор и updater. Тесты запускаются через `unittest`. Итог печатается в выводе `make -f make/Makefile tests`.
 
-Команда `make -f make/Makefile tests` применяет минимальные пороги через внутренний `check_root_coverage.py`.
+Команда `make -f make/Makefile tests` применяет минимальные пороги через внутренний `check_root_coverage.py`. Сводка входит в `reports/tests.md`. Технический JSON доступен в `reports/logs/coverage.json`.
+
+Для подготовки выпуска нужен успешный отчёт тестов с числовыми показателями покрытия строк и ветвей. В `builds/release/checks.json` сохраняются отчёты успешного прогона, включая число выполненных и пройденных тестов Unity Editor для `net-unity` и `net-all`. При `tests FULL=1` исходный NUnit XML остаётся в сгенерированных проектах.
 
 [English version](root-coverage_EN.md)

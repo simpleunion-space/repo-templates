@@ -10,6 +10,12 @@ services:
     volumes:
       - ../..:/workspace:ro
       - type: bind
+        source: ../../.dockerignore
+        target: /workspace/${TEMPLATE_DOTENV_MASK:-.env}
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
         source: ../../.tmp
         target: /workspace/.tmp
         bind:

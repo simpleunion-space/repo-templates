@@ -1,6 +1,7 @@
 """Run Compose and local profile tasks and record a Markdown report."""
 
 import argparse
+import ctypes
 import json
 import os
 import re
@@ -8,7 +9,8 @@ import signal
 import stat
 import subprocess
 import sys
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+from ctypes import wintypes
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -25,53 +27,216 @@ def command_timeout(env, variable="TEMPLATE_TASK_TIMEOUT", default=DEFAULT_TIMEO
     return int(value)
 
 
-def stop_process_tree(process):
-    """Stop the command and its descendants after cancellation."""
-    if os.name == "nt":
-        if process.poll() is None:
+class JobLimits(ctypes.Structure):
+    _fields_ = [
+        ("PerProcessUserTimeLimit", ctypes.c_longlong),
+        ("PerJobUserTimeLimit", ctypes.c_longlong),
+        ("LimitFlags", wintypes.DWORD),
+        ("MinimumWorkingSetSize", ctypes.c_size_t),
+        ("MaximumWorkingSetSize", ctypes.c_size_t),
+        ("ActiveProcessLimit", wintypes.DWORD),
+        ("Affinity", ctypes.c_size_t),
+        ("PriorityClass", wintypes.DWORD),
+        ("SchedulingClass", wintypes.DWORD),
+    ]
+
+
+class JobIoCounters(ctypes.Structure):
+    _fields_ = [
+        (name, ctypes.c_ulonglong)
+        for name in (
+            "ReadOperationCount",
+            "WriteOperationCount",
+            "OtherOperationCount",
+            "ReadTransferCount",
+            "WriteTransferCount",
+            "OtherTransferCount",
+        )
+    ]
+
+
+class JobExtendedLimits(ctypes.Structure):
+    _fields_ = [
+        ("BasicLimitInformation", JobLimits),
+        ("IoInfo", JobIoCounters),
+        ("ProcessMemoryLimit", ctypes.c_size_t),
+        ("JobMemoryLimit", ctypes.c_size_t),
+        ("PeakProcessMemoryUsed", ctypes.c_size_t),
+        ("PeakJobMemoryUsed", ctypes.c_size_t),
+    ]
+
+
+class ThreadEntry(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ThreadID", wintypes.DWORD),
+        ("th32OwnerProcessID", wintypes.DWORD),
+        ("tpBasePri", wintypes.LONG),
+        ("tpDeltaPri", wintypes.LONG),
+        ("dwFlags", wintypes.DWORD),
+    ]
+
+
+class WindowsJob:
+    """Own descendants even after the initial process has exited."""
+
+    def __init__(self):
+        self.kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.handle = None
+
+    def function(self, name, result, *arguments):
+        function = getattr(self.kernel, name)
+        function.restype = result
+        function.argtypes = arguments
+        return function
+
+    def __enter__(self):
+        create = self.function(
+            "CreateJobObjectW", wintypes.HANDLE, ctypes.c_void_p, wintypes.LPCWSTR
+        )
+        self.handle = create(None, None)
+        if not self.handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            limits = JobExtendedLimits()
+            limits.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            configure = self.function(
+                "SetInformationJobObject",
+                wintypes.BOOL,
+                wintypes.HANDLE,
+                ctypes.c_int,
+                ctypes.c_void_p,
+                wintypes.DWORD,
+            )
+            if not configure(self.handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+                raise ctypes.WinError(ctypes.get_last_error())
+        except BaseException:
+            self.close()
+            raise
+        return self
+
+    def close_handle(self, handle):
+        close = self.function("CloseHandle", wintypes.BOOL, wintypes.HANDLE)
+        if not close(handle):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    def close(self):
+        if self.handle is not None:
+            self.close_handle(self.handle)
+            self.handle = None
+
+    def __exit__(self, *_):
+        self.close()
+
+    def start(self, pid):
+        # A suspended process cannot launch a child before it joins the job.
+        open_process = self.function(
+            "OpenProcess", wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD
+        )
+        handle = open_process(0x0101, False, pid)  # PROCESS_SET_QUOTA | PROCESS_TERMINATE
+        if not handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            assign = self.function(
+                "AssignProcessToJobObject", wintypes.BOOL, wintypes.HANDLE, wintypes.HANDLE
+            )
+            if not assign(self.handle, handle):
+                raise ctypes.WinError(ctypes.get_last_error())
+        finally:
+            self.close_handle(handle)
+
+        # Popen closes the primary thread handle. Reopen that suspended thread
+        # using the documented thread snapshot and ResumeThread APIs.
+        snapshot = self.function(
+            "CreateToolhelp32Snapshot", wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD
+        )(0x00000004, 0)  # TH32CS_SNAPTHREAD
+        if snapshot == ctypes.c_void_p(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            entry = ThreadEntry()
+            entry.dwSize = ctypes.sizeof(entry)
+            arguments = (wintypes.HANDLE, ctypes.POINTER(ThreadEntry))
+            first = self.function("Thread32First", wintypes.BOOL, *arguments)
+            following = self.function("Thread32Next", wintypes.BOOL, *arguments)
+            available = first(snapshot, ctypes.byref(entry))
+            while available and entry.th32OwnerProcessID != pid:
+                available = following(snapshot, ctypes.byref(entry))
+            if not available:
+                raise OSError(f"Suspended command has no primary thread: PID {pid}")
+            thread = self.function(
+                "OpenThread", wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD
+            )(0x0002, False, entry.th32ThreadID)  # THREAD_SUSPEND_RESUME
+            if not thread:
+                raise ctypes.WinError(ctypes.get_last_error())
             try:
-                subprocess.run(
-                    ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=15,
-                    check=False,
-                )
-            except (OSError, subprocess.SubprocessError):
-                pass
-        if process.poll() is None:
-            process.kill()
-    else:
-        # A session leader can exit before a child holding stdout finishes.
+                resume = self.function("ResumeThread", wintypes.DWORD, wintypes.HANDLE)
+                if resume(thread) == 0xFFFFFFFF:
+                    raise ctypes.WinError(ctypes.get_last_error())
+            finally:
+                self.close_handle(thread)
+        finally:
+            self.close_handle(snapshot)
+
+
+def stop_process_group(process):
+    """Stop a POSIX session even when its leader has exited."""
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+@contextmanager
+def process_tree(args, **options):
+    """Start a command in an owned process tree and supply its cancellation callback."""
+    if os.name == "nt":
+        with WindowsJob() as job:
+            # CREATE_SUSPENDED prevents the child of Popen from escaping the job.
+            flags = subprocess.CREATE_NEW_PROCESS_GROUP | 0x00000004
+            with subprocess.Popen(args, creationflags=flags, **options) as process:
+                try:
+                    job.start(process.pid)
+                except BaseException:
+                    process.kill()
+                    raise
+                try:
+                    yield process, job.close
+                finally:
+                    job.close()
+        return
+    with subprocess.Popen(args, start_new_session=True, **options) as process:
+        stopped = False
+
+        def stop():
+            nonlocal stopped
+            if not stopped:
+                stopped = True
+                stop_process_group(process)
+
         try:
-            os.killpg(process.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            return
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            pass
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+            yield process, stop
+        except BaseException:
+            stop()
+            raise
 
 
 def run_command(args, *, env=None, cwd=None, timeout=None, check=False, stdout=None, stderr=None):
     """Run a bounded command, cleaning its process tree on cancellation."""
     timeout = command_timeout(os.environ if env is None else env) if timeout is None else timeout
-    process_group = (
-        {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
-        if os.name == "nt"
-        else {"start_new_session": True}
-    )
-    with subprocess.Popen(
-        args, cwd=cwd, env=env, stdout=stdout, stderr=stderr, **process_group
-    ) as process:
+    with process_tree(args, cwd=cwd, env=env, stdout=stdout, stderr=stderr) as (process, stop):
         try:
             output, error = process.communicate(timeout=timeout)
         except (KeyboardInterrupt, subprocess.TimeoutExpired):
-            stop_process_tree(process)
+            stop()
             # Do not wait indefinitely for inherited output handles.
             for stream in (process.stdout, process.stderr):
                 if stream is not None:
@@ -200,7 +365,24 @@ def execute_tasks(command, checks, env, *, offline):
     outcomes = []
     flags = ("--pull", "never") if offline else ()
     for service, (required, completed, healthy) in checks.items():
-        result = run_command([*command, "run", *flags, "--rm", service], env=env)
+        # Give even dependency-free one-offs a handle when the Compose client is cancelled.
+        name = f"template-task-{uuid4().hex}"
+        try:
+            result = run_command(
+                [*command, "run", *flags, "--rm", "--name", name, service], env=env
+            )
+        except (KeyboardInterrupt, subprocess.TimeoutExpired):
+            try:
+                run_command(
+                    ["docker", "container", "rm", "--force", name],
+                    env=env,
+                    timeout=30,
+                    check=True,
+                    stderr=subprocess.PIPE,
+                )
+            except (OSError, subprocess.SubprocessError) as error:
+                print(f"Check cleanup for cancelled container {name}: {error}", file=sys.stderr)
+            raise
         if result.returncode == SKIP:
             if Path("tools/scripts/run_unit_tests.py").is_file() and service == "tests":
                 reason = "No applicable project tests. Add tests or configure TESTS_COMPOSE_FILE."
@@ -246,7 +428,45 @@ def offline_override(command, config, env):
     return "\n".join(lines) + "\n"
 
 
+def task_environment(root, env):
+    """Keep host credentials out of Compose interpolation and workspace mounts."""
+    settings = {
+        key: value
+        for key, value in env.items()
+        if key.upper()
+        not in {
+            "COMPOSE_ENV_FILES",
+            "PUBLISH_ENV_FILE",
+            "UNITY_ENV_FILE",
+            "UNITY_SERVICE_ACCOUNT_ID",
+            "UNITY_SERVICE_ACCOUNT_SECRET",
+            "GITHUB_TOKEN",
+            "REPO_RELEASE_TOKEN",
+            "GITHUB_API_TOKEN",
+            "GITVERSE_API_TOKEN",
+        }
+    }
+    settings["COMPOSE_DISABLE_ENV_FILE"] = "1"
+    # A nested file mount under a read-only bind needs an existing mount point.
+    # Without a dotenv, bind the placeholder to itself, never create a host .env.
+    try:
+        info = (root / ".env").lstat()
+    except FileNotFoundError:
+        settings["TEMPLATE_DOTENV_MASK"] = ".dockerignore"
+    else:
+        if not stat.S_ISREG(info.st_mode) or (
+            getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise ValueError("The root .env must be a regular file, not a link.")
+        settings["TEMPLATE_DOTENV_MASK"] = ".env"
+    return settings
+
+
 def run_file(compose_file, env, *, build_images):
+    env = task_environment(Path.cwd(), env)
+    fresh_build = env.get("TEMPLATE_FRESH_BUILD", "0")
+    if fresh_build not in {"0", "1"}:
+        raise ValueError("TEMPLATE_FRESH_BUILD must be 0 or 1.")
     command = ["docker", "compose", "-f", compose_file]
     result = run_command(
         [*command, "config", "--format", "json"],
@@ -272,7 +492,8 @@ def run_file(compose_file, env, *, build_images):
             command.extend(("-p", project))
         try:
             if build_images:
-                run_command([*command, "build", *build_args], env=env, check=True)
+                flags = ("--pull", "--no-cache") if fresh_build == "1" else ()
+                run_command([*command, "build", *flags, *build_args], env=env, check=True)
             return execute_tasks(command, checks, env, offline=not build_images)
         finally:
             if isolated:

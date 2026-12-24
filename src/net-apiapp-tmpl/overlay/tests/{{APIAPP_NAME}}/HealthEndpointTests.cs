@@ -30,5 +30,9 @@ public sealed class HealthEndpointTests
         var response = await client.GetAsync("/health");
 
         Assert.Equal(global::System.Net.HttpStatusCode.OK, response.StatusCode);
+        using var health = global::System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("healthy", health.RootElement.GetProperty("status").GetString());
+        Assert.Equal("{{PRJ_NAME}}", health.RootElement.GetProperty("project").GetString());
+        Assert.Equal("{{APIAPP_NAME}}", health.RootElement.GetProperty("component").GetString());
     }
 }

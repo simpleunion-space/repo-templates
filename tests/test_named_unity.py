@@ -39,6 +39,9 @@ project = Path(args[1])
 assert not (project / "Library").exists()
 assert not (project / "Builds").exists()
 assert (project / "Assets/Library/fixture.txt").is_file()
+assert not (project / "Assets/StreamingAssets/.env").exists()
+assert not (project / "Assets/StreamingAssets/fixture.pem").exists()
+assert (project / "Assets/StreamingAssets/.env.example").is_file()
 (project / "editor-wrote-here").touch()
 mode = os.getenv("STUB_RESULT", "pass")
 if mode == "timeout":
@@ -56,6 +59,8 @@ if args[0] == "build":
         data = output.with_name(f"{output.stem}_Data")
         data.mkdir()
         (data / "globalgamemanagers").write_text("fixture", encoding="utf-8")
+        if mode == "local-artifact":
+            (data / "leaked.pem").write_text("synthetic local secret", encoding="utf-8")
     if mode == "nonzero":
         sys.exit(7)
     sys.exit(0)
@@ -121,7 +126,7 @@ if "config" in args:
 
 class UnityComponentsTest(unittest.TestCase):
     def test_unity_version_defaults_in_regular_and_named_generation(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as tmp:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as tmp:
             parent = Path(tmp)
             regular, components = parent / "regular", parent / "components"
             generate_repository.build_tree(ROOT, ["net-unity"], "Demo", regular, DEFAULT_VERSIONS)
@@ -143,7 +148,7 @@ class UnityComponentsTest(unittest.TestCase):
             self.assertIn("m_EditorVersion: 6000.3.27f1", version.read_text(encoding="utf-8"))
 
     def test_repeated_unity_guids_services_and_local_contract(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as tmp:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as tmp:
             base = Path(tmp)
             output = base / "Проект с пробелом" / "result"
             other = base / "second"
@@ -202,7 +207,7 @@ class UnityComponentsTest(unittest.TestCase):
             )
 
     def test_unity_verify_checks_the_package_manifest_editor_and_configured_scene(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             output = Path(temporary) / "project"
             generate_repository.build_tree(ROOT, ["net-unity"], "Demo", output, DEFAULT_VERSIONS)
             documents = {
@@ -242,6 +247,10 @@ class UnityComponentsTest(unittest.TestCase):
                 '{"name":"example.local","version":"1.0.0"}', encoding="utf-8"
             )
             for reference, valid in (
+                ("1.2.3-preview.2", True),
+                ("latest", False),
+                ("main", False),
+                ("https://example.invalid/repository.git#main", False),
                 ("file:../Local Package", True),
                 ("file:../../Local Package", False),
                 ("file:C:/Local Package", False),
@@ -273,7 +282,7 @@ class UnityComponentsTest(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "the executable Python CLI fixture uses a POSIX shebang")
     def test_make_runner_isolates_unity_cli_and_refuses_bad_results(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as tmp:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as tmp:
             base = Path(tmp)
             output = base / "Проект с пробелом" / "result"
             named.generate("Demo", COMPONENTS, output)
@@ -349,6 +358,10 @@ class UnityComponentsTest(unittest.TestCase):
                 assets = source / "Assets/Library"
                 assets.mkdir()
                 (assets / "fixture.txt").touch()
+                streaming = source / "Assets/StreamingAssets"
+                streaming.mkdir()
+                for name in (".env", "fixture.pem", ".env.example"):
+                    (streaming / name).write_text("synthetic fixture", encoding="utf-8")
             for version in ("1.0.0", "1.0.1-rc.1", "unknown"):
                 with self.subTest(version=version):
                     old_cli = run("tests", repository=unity_only, version=version)
@@ -363,8 +376,8 @@ class UnityComponentsTest(unittest.TestCase):
             built = run("build")
             self.assertEqual(0, built.returncode, built.stdout + built.stderr)
             calls = (output / "docker-tasks.txt").read_text(encoding="utf-8")
-            self.assertIn("run --rm tests", calls)
-            self.assertIn("run --rm build", calls)
+            self.assertRegex(calls, r"\brun --rm (?:--name \S+ )?tests\b")
+            self.assertRegex(calls, r"\brun --rm (?:--name \S+ )?build\b")
             self.assertNotIn(str(shared), calls)
             self.assertFalse((output / ".env").exists())
             for name in ("Client", "Game"):
@@ -379,7 +392,7 @@ class UnityComponentsTest(unittest.TestCase):
                 self.assertIn(f"{name}.Editor.TemplateBuild.Build", build_log)
                 self.assertIn("StandaloneLinux64", build_log)
                 self.assertNotIn("fixture-secret", build_log)
-            for mode in ("nonzero", "empty-player", "missing-player-data"):
+            for mode in ("nonzero", "empty-player", "missing-player-data", "local-artifact"):
                 with self.subTest(build=mode):
                     failed_build = run("build", mode)
                     self.assertNotEqual(0, failed_build.returncode)
@@ -432,7 +445,7 @@ class UnityComponentsTest(unittest.TestCase):
                 self.assertNotEqual(without_xml.result().returncode, 0)
 
     def test_unity_staging_rejects_symlink_before_copying_its_target(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as tmp:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as tmp:
             root = Path(tmp)
             output = root / "project"
             generate_repository.build_tree(ROOT, ["net-unity"], "Demo", output, DEFAULT_VERSIONS)
@@ -462,8 +475,44 @@ class UnityComponentsTest(unittest.TestCase):
             self.assertIn(b"Link or reparse point", check.stderr)
             self.assertEqual(b"", check.stdout)
 
+    def test_unity_staging_omits_local_inputs_and_preserves_nested_assets(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
+            output = Path(temporary) / "project"
+            generate_repository.build_tree(ROOT, ["net-unity"], "Demo", output, DEFAULT_VERSIONS)
+            source = output / "src/Demo"
+            for name in ("Library", "Assets/Library", "Assets/StreamingAssets"):
+                (source / name).mkdir()
+            for name in (
+                "Library/cache.bin",
+                "Assets/Library/fixture.txt",
+                "Assets/StreamingAssets/.env",
+                "Assets/StreamingAssets/fixture.pem",
+                "Assets/StreamingAssets/fixture.pem.meta",
+                "Assets/StreamingAssets/.env.example",
+            ):
+                (source / name).write_text("synthetic fixture", encoding="utf-8")
+            script = """
+import sys
+from pathlib import Path
+sys.path.insert(0, 'tools/scripts')
+from unity_project import staged_project
+with staged_project(Path('src/Demo')) as copy:
+    assert not (copy / 'Library').exists()
+    assert (copy / 'Assets/Library/fixture.txt').is_file()
+    assets = copy / 'Assets/StreamingAssets'
+    assert (assets / '.env.example').is_file()
+    assert not (assets / '.env').exists()
+    assert not (assets / 'fixture.pem').exists()
+    assert not (assets / 'fixture.pem.meta').exists()
+"""
+            result = subprocess.run(
+                [sys.executable, "-B", "-c", script], cwd=output, check=False, capture_output=True
+            )
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertTrue((source / "Assets/StreamingAssets/fixture.pem").is_file())
+
     def test_unity_requires_target_specific_player_artifacts(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             output = Path(temporary) / "project"
             generate_repository.build_tree(ROOT, ["net-unity"], "Demo", output, DEFAULT_VERSIONS)
             script = """
@@ -524,7 +573,9 @@ assert not player_complete(apk, 'unknown')
             self.assertEqual(0, result.returncode, result.stderr)
 
     def test_unity_staging_removes_long_editor_cache_paths(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp", ignore_cleanup_errors=True) as tmp:
+        with tempfile.TemporaryDirectory(
+            dir=ROOT / "builds/tmp/tests", ignore_cleanup_errors=True
+        ) as tmp:
             output = Path(tmp) / "project"
             generate_repository.build_tree(ROOT, ["net-unity"], "Demo", output, DEFAULT_VERSIONS)
             editor = r"""
@@ -552,7 +603,7 @@ assert not copy.parent.exists()
             self.assertEqual(0, check.returncode, check.stderr)
 
     def test_ignore_rules_cover_unity_caches_only(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             root = Path(temporary)
             ordinary = root / "ordinary"
             generate_repository.build_tree(
@@ -589,7 +640,7 @@ assert not copy.parent.exists()
                     self.assertEqual(1, result.returncode, trackable)
 
     def test_collision_and_mixed_branches_leave_no_destination(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as tmp:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as tmp:
             for index, components in enumerate(
                 (
                     [("net-unity", "Client"), ("net-unity", "client")],

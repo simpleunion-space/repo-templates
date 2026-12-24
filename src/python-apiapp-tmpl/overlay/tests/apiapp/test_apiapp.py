@@ -28,6 +28,7 @@ response = Client(HTTP_HOST='localhost').get('/health')
 assert response.status_code == 200, response.content
 assert response.json()['status'] == 'ok'
 assert response.json()['project'] == '{{PRJ_NAME}}'
+assert response.json()['component'] == '{{PYTHON_PACKAGE}}_api'
 assert Client(HTTP_HOST='outside.invalid').get('/health').status_code == 400
 """
     )

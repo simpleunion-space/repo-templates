@@ -59,7 +59,7 @@ class AnsibleLocalVmContractTests(unittest.TestCase):
 
     def test_base_unittest_fails_when_every_discovered_case_is_skipped(self):
         script = ROOT / "src/base-tmpl/tools/scripts/tests.py"
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             project = Path(temporary)
             cases = project / "tests/nested"
             cases.mkdir(parents=True)
@@ -121,7 +121,7 @@ class AnsibleLocalVmContractTests(unittest.TestCase):
         for profile, filename, content, command in fixtures:
             with (
                 self.subTest(profile=profile),
-                tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as tmp,
+                tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as tmp,
             ):
                 script = ROOT / f"src/{profile}-tmpl/overlay/tools/scripts/tests.py"
                 unit = SimpleNamespace(NO_TESTS=77, run_project_tests=lambda: False)

@@ -40,92 +40,6 @@ else:
 
 CATALOG = Path(__file__).resolve().parents[2]
 NAME = re.compile(r"[A-Za-z][A-Za-z0-9._-]*")
-CSHARP_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-CSHARP_KEYWORDS = frozenset(
-    {
-        "abstract",
-        "as",
-        "base",
-        "bool",
-        "break",
-        "byte",
-        "case",
-        "catch",
-        "char",
-        "checked",
-        "class",
-        "const",
-        "continue",
-        "decimal",
-        "default",
-        "delegate",
-        "do",
-        "double",
-        "else",
-        "enum",
-        "event",
-        "explicit",
-        "extern",
-        "false",
-        "finally",
-        "fixed",
-        "float",
-        "for",
-        "foreach",
-        "goto",
-        "if",
-        "implicit",
-        "in",
-        "int",
-        "interface",
-        "internal",
-        "is",
-        "lock",
-        "long",
-        "namespace",
-        "new",
-        "null",
-        "object",
-        "operator",
-        "out",
-        "override",
-        "params",
-        "private",
-        "protected",
-        "public",
-        "readonly",
-        "ref",
-        "return",
-        "sbyte",
-        "sealed",
-        "short",
-        "sizeof",
-        "stackalloc",
-        "static",
-        "string",
-        "struct",
-        "switch",
-        "this",
-        "throw",
-        "true",
-        "try",
-        "typeof",
-        "uint",
-        "ulong",
-        "unchecked",
-        "unsafe",
-        "ushort",
-        "using",
-        "virtual",
-        "void",
-        "volatile",
-        "while",
-        "__arglist",
-        "__makeref",
-        "__reftype",
-        "__refvalue",
-    }
-)
 TOKEN = template_receipt.TOKEN_TEXT
 COMPOSE_TASKS = ("verify", "build", "tests")
 TEXT_SUFFIXES = {
@@ -298,7 +212,7 @@ def verify_requirements(root, requirements, *, prune=False):
     required = [entry["path"] for entry in requirements if entry["status"] == "required"]
     for entry in requirements:
         relative = entry["path"]
-        path = root / safe_path(relative)
+        path = named.filesystem_path(template_paths.checked_path(root, safe_path(relative).parts))
         if entry["status"] == "optional" and not path.exists():
             continue
         present = path.is_dir() if entry["kind"] == "directory" else path.is_file()
@@ -310,7 +224,10 @@ def verify_requirements(root, requirements, *, prune=False):
             and path.is_dir()
             and not (
                 any(item.startswith(relative + "/") for item in required)
-                or any(item.is_file() and item.name != ".gitkeep" for item in path.rglob("*"))
+                or any(
+                    item.is_file() and item.name != ".gitkeep"
+                    for item in named.strict_entries(path)
+                )
             )
         ):
             shutil.rmtree(path)
@@ -321,17 +238,26 @@ def copy_overlay(source, destination, excludes=(), *, profile=None):
         source, excluded=lambda path: excluded_overlay_path(path, profile)
     )
     source = named.filesystem_path(source)
-    seen = set()
+    destination = named.filesystem_path(destination)
+    existing = {
+        path.relative_to(destination).as_posix().casefold(): path
+        for path in named.strict_entries(destination)
+    }
+    copies = []
     for origin in sorted(origins, key=lambda item: (len(item.parts), item)):
         relative = origin.relative_to(source)
         path = safe_path(relative.as_posix()).as_posix()
         if any(path == key or path.startswith(key + "/") for key in excludes):
             continue
-        normalized = path.casefold()
-        if normalized in seen:
-            raise ValueError(f"Template path collision: {path}")
-        seen.add(normalized)
         target = destination / relative
+        previous = existing.get(path.casefold())
+        if previous is not None and (
+            previous.relative_to(destination).as_posix() != path
+            or previous.is_dir() != origin.is_dir()
+        ):
+            raise ValueError(f"Template path collision: {path}")
+        copies.append((origin, target))
+    for origin, target in copies:
         if origin.is_dir():
             target.mkdir(exist_ok=True)
         else:
@@ -480,7 +406,8 @@ def token_values(destination, manifests, project, versions, api_name, worker_nam
     paths = sorted(
         substitute(path.relative_to(destination).as_posix(), values)
         for parent in ("src", "tests")
-        for path in (destination / parent).rglob("*.csproj")
+        for path in named.strict_entries(destination / parent)
+        if path.is_file() and path.suffix.casefold() == ".csproj"
     )
     values["SOLUTION_PROJECTS"] = "\n".join(f'    <Project Path="{path}" />' for path in paths)
     return values
@@ -518,13 +445,6 @@ def verify_rendered_tokens(root):
         raise ValueError("Unresolved template tokens found:\n" + "\n".join(unresolved))
 
 
-def require_csharp_name(name, label):
-    if any(
-        not CSHARP_IDENTIFIER.fullmatch(part) or part in CSHARP_KEYWORDS for part in name.split(".")
-    ):
-        raise ValueError(f"{label} must use valid C# namespace segments: {name}")
-
-
 def require_component_dir(name, branch, label):
     ignored = {"bin", "obj"} if branch == "net" else {"dist"}
     if name.casefold() in ignored or template_paths.local_path(PurePosixPath(name)):
@@ -560,20 +480,21 @@ def build_tree(
     for label, name in (("APIAPP_NAME", api_name), ("WORKERAPP_NAME", worker_name)):
         if not NAME.fullmatch(name):
             raise ValueError(f"Invalid component name ({label}): {name}")
-    source = catalog / "src"
+    source = named.filesystem_path(catalog / "src")
     manifests = profile_manifests(source, list(profiles))
     profile_ids = {manifest["id"] for manifest in manifests}
     validate_versions(versions, profile_ids)
     if "net" in profile_ids:
-        require_csharp_name(project, "NAME")
+        template_receipt.require_csharp_name(project, "NAME")
     if "net-apiapp" in profile_ids:
-        require_csharp_name(api_name, "APIAPP_NAME")
+        template_receipt.require_csharp_name(api_name, "APIAPP_NAME")
         require_component_dir(api_name, "net", "APIAPP_NAME")
     if "net-workerapp" in profile_ids:
-        require_csharp_name(worker_name, "WORKERAPP_NAME")
+        template_receipt.require_csharp_name(worker_name, "WORKERAPP_NAME")
         require_component_dir(worker_name, "net", "WORKERAPP_NAME")
     if "net-unity" in profile_ids and not components:
         require_component_dir(project, "net", "NAME")
+    destination = named.filesystem_path(destination)
     destination.mkdir()
     copy_overlay(source / "base-tmpl", destination)
     selected = [entry for entry in manifests if entry["id"] in profiles]
@@ -747,10 +668,9 @@ def main(argv=None):
             named.generate(args.name, components, destination, versions=versions)
         else:
             release.assert_empty(destination)
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(
-                prefix=".template-generate-", dir=destination.parent
-            ) as temp:
+            parent = named.filesystem_path(destination.parent)
+            parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix=".tg-", dir=parent) as temp:
                 staged = Path(temp) / "result"
                 build_tree(
                     CATALOG,

@@ -15,6 +15,7 @@ from xml.etree import ElementTree
 import yaml
 
 from tools.generators.generate_repository import main as generate
+from tools.scripts.template_receipt import version as catalog_version
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCKER_TAG = r"(?:latest|v?[0-9]+(?:\.[0-9]+)*(?:[-_][A-Za-z0-9][A-Za-z0-9_.-]*)?)"
@@ -31,6 +32,7 @@ NUGET_REQUIREMENT = (
     rf"|[\[(]\s*,\s*{NUGET_VERSION}\s*[\])])"
 )
 VERSION_TOKENS = re.compile(r"\{\{(?:DOTNET_(?:SDK|RUNTIME)|PYTHON)_VERSION\}\}")
+REMOTE_VERSION = r"v?\d+(?:\.\d+){1,2}(?:[-+][\w.-]+)?"
 
 
 def shell_commands(source):
@@ -66,30 +68,62 @@ def shell_commands(source):
 
 
 def python_commands(source):
-    """Find literal external install command arguments in Python calls."""
-    for node in ast.walk(ast.parse(source)):
-        if not isinstance(node, ast.Call):
+    """Find literal command vectors, including those assigned before subprocess calls."""
+    nodes = list(ast.walk(ast.parse(source)))
+    constants = {}
+    for node in nodes:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    value = node.value.value if isinstance(node.value, ast.Constant) else None
+                    constants.setdefault(target.id, set()).add(
+                        value if isinstance(value, str) else None
+                    )
+
+    def literal(item):
+        if isinstance(item, ast.Constant) and isinstance(item.value, str):
+            return item.value
+        if isinstance(item, ast.Name) and len(constants.get(item.id, ())) == 1:
+            return next(iter(constants[item.id]))
+        return None
+
+    # subprocess.run([...]), command variables and local wrappers taking positional arguments.
+    for node in nodes:
+        if isinstance(node, (ast.List, ast.Tuple)):
+            items = node.elts
+        elif isinstance(node, ast.Call):
+            items = node.args
+            # Shell-form invocations can pass a single string (or a named constant).
+            for item in items[:1] or [k.value for k in node.keywords if k.arg == "args"]:
+                command = literal(item)
+                if command and re.search(r"\b(?:install|clone|curl|wget|apk)\b", command):
+                    yield from shell_commands(command)
+        else:
             continue
-        # subprocess.run([...]), plus local command wrappers passing *args.
-        candidates = [item.elts for item in node.args if isinstance(item, (ast.List, ast.Tuple))]
-        candidates.append(node.args)
-        for items in candidates:
-            values = [
-                item.value
-                if isinstance(item, ast.Constant) and isinstance(item.value, str)
-                else None
-                for item in items
-            ]
+        if items:
+            values = [literal(item) for item in items]
             for index in range(len(values) - 2):
                 if values[index : index + 3] == ["-m", "pip", "install"]:
                     yield ["python", *values[index:]]
-            if values[:2] in (
-                ["pip", "install"],
-                ["pip3", "install"],
-                ["apt-get", "install"],
-                ["apk", "add"],
-                ["gem", "install"],
-            ) or values[:3] == ["dotnet", "tool", "install"]:
+            if (
+                values[:2]
+                in (
+                    ["pip", "install"],
+                    ["pip3", "install"],
+                    ["apt-get", "install"],
+                    ["apk", "add"],
+                    ["gem", "install"],
+                    ["git", "clone"],
+                )
+                or values[:3] == ["dotnet", "tool", "install"]
+                or values[:1]
+                in (
+                    ["curl"],
+                    ["wget"],
+                    ["bash"],
+                    ["sh"],
+                )
+            ):
                 yield values
 
 
@@ -119,10 +153,13 @@ class DependencyVersionsTest(unittest.TestCase):
             command = command[1:]
         if not command or command[0] is None:
             return
-        if command[0].rsplit("/", 1)[-1] in {"sh", "bash"} and "-c" in command:
-            for nested in shell_commands(command[command.index("-c") + 1]):
-                self.assert_install_command(nested)
-            return
+        if command[0].rsplit("/", 1)[-1] in {"sh", "bash"}:
+            for index, option in enumerate(command[1:], 1):
+                if option and re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", option):
+                    self.assertIsNotNone(command[index + 1], "Dynamic shell installation command")
+                    for nested in shell_commands(command[index + 1]):
+                        self.assert_install_command(nested)
+                    return
         if re.fullmatch(r"python(?:\d+(?:\.\d+)?)?", command[0].rsplit("/", 1)[-1]) and command[
             1:3
         ] == ["-m", "pip"]:
@@ -150,6 +187,20 @@ class DependencyVersionsTest(unittest.TestCase):
             self.assertRegex(version, rf"^{NUGET_REQUIREMENT}$")
         elif command[:3] == ["choco", "install", "make"]:
             self.assertIn("--version=4.4.1", command)
+        elif tool in {"curl", "wget"}:
+            for address in command[1:]:
+                if self.remote_address(address):
+                    self.assert_versioned_address(address)
+        elif command[:2] == ["git", "clone"]:
+            if any(self.remote_address(arg) for arg in command[2:]):
+                references = []
+                for index, arg in enumerate(command[2:], 2):
+                    if arg in {"--branch", "-b"}:
+                        references.append(command[index + 1])
+                    elif arg and arg.startswith("--branch="):
+                        references.append(arg.split("=", 1)[1])
+                self.assertEqual(len(references), 1, "External Git clone requires a version tag")
+                self.assertRegex(references[0], rf"^{REMOTE_VERSION}$")
 
     def assert_pip_packages(self, arguments, *, python_source):
         value_flags = {
@@ -198,6 +249,25 @@ class DependencyVersionsTest(unittest.TestCase):
                 continue
             self.assertRegex(package, rf"^{PYTHON_REQUIREMENT}$")
 
+    @staticmethod
+    def remote_address(address):
+        return bool(address and ("://" in address or address.startswith("git@")))
+
+    def assert_versioned_address(self, address):
+        parsed = urlsplit(address)
+        self.assertNotRegex(
+            address, r"(?i)(?:[@#?&](?:sha|md5|digest)|/(?:main|master|develop)(?:/|$))"
+        )
+        if parsed.fragment:
+            self.assertRegex(parsed.fragment, rf"^{REMOTE_VERSION}$")
+        else:
+            self.assertRegex(
+                parsed.path,
+                rf"/(?:{REMOTE_VERSION}(?:\.tar\.gz|\.zip)?$"
+                rf"|(?:releases/(?:download/)?|archive/(?:refs/tags/)?){REMOTE_VERSION}/[^/]+$)",
+                f"External retrieval has no version reference: {address}",
+            )
+
     def assert_versioned_add(self, source):
         for instruction in re.findall(r"(?im)^\s*ADD[ \t]+(.+)$", source):
             values = instruction.strip()
@@ -206,23 +276,8 @@ class DependencyVersionsTest(unittest.TestCase):
                 values = values.lstrip()
             arguments = json.loads(values) if values.startswith("[") else shlex.split(values)
             for address in arguments[:-1]:
-                if "://" not in address and not address.startswith("git@"):
-                    continue
-                parsed = urlsplit(address)
-                self.assertNotRegex(
-                    address, r"(?i)(?:[@#?&](?:sha|md5|digest)|/(?:main|master|develop)(?:/|$))"
-                )
-                version = r"v?\d+(?:\.\d+){1,2}(?:[-+][\w.-]+)?"
-                if parsed.fragment:
-                    self.assertRegex(parsed.fragment, rf"^{version}$")
-                else:
-                    self.assertTrue(
-                        any(
-                            re.fullmatch(rf"{version}(?:\.tar\.gz|\.zip)?", segment)
-                            for segment in parsed.path.split("/")
-                        ),
-                        f"Remote ADD has no version reference: {address}",
-                    )
+                if self.remote_address(address):
+                    self.assert_versioned_address(address)
 
     def assert_dockerfile(self, source, *, is_template=False):
         aliases = {"scratch"}
@@ -237,9 +292,10 @@ class DependencyVersionsTest(unittest.TestCase):
                 self.assert_image(image)
             if alias:
                 aliases.add(alias.casefold())
-        for image in re.findall(r"(?im)^\s*COPY\s+--from=(\S+)", source):
-            if image.casefold() not in aliases and not image.isdecimal():
-                self.assert_image(image)
+        for instruction in re.findall(r"(?im)^\s*COPY\s+(.+)$", source.replace("\\\n", " ")):
+            for image in re.findall(r"(?:^|\s)--from(?:=|\s+)(\S+)", instruction):
+                if image.casefold() not in aliases and not image.isdecimal():
+                    self.assert_image(image)
         commands = re.findall(r"(?im)^\s*RUN[ \t]+.*$", source.replace("\\\n", " "))
         self.assert_shell_packages("\n".join(commands))
         self.assert_versioned_add(source.replace("\\\n", " "))
@@ -298,12 +354,22 @@ class DependencyVersionsTest(unittest.TestCase):
             if "/tools/" not in path.relative_to(ROOT).as_posix() and path.is_relative_to(source):
                 continue
             content = path.read_text(encoding="utf-8")
-            if '"install"' not in content and "'install'" not in content:
+            if not re.search(r"\b(?:install|clone|curl|wget|apk)\b", content):
                 continue
             content = re.sub(r"\{\{[A-Z_0-9]+\}\}", "TemplateToken", content)
             for command in python_commands(content):
                 with self.subTest(path=path, command=command):
                     self.assert_install_command(command, python_source=True)
+
+    def test_browser_image_and_playwright_package_use_the_same_version(self):
+        dockerfile = (ROOT / "tools/docker/Dockerfile.browser").read_text(encoding="utf-8")
+        image = re.search(
+            r"(?m)^FROM mcr\.microsoft\.com/playwright/python:v([^\s]+)-noble$", dockerfile
+        )
+        package = re.search(r"\bplaywright==([\d.]+)", dockerfile)
+        self.assertIsNotNone(image)
+        self.assertIsNotNone(package)
+        self.assertEqual(image[1], package[1])
 
     def assert_packages(self, project):
         for path in project.rglob("pyproject.toml"):
@@ -316,7 +382,7 @@ class DependencyVersionsTest(unittest.TestCase):
             packages = json.loads(path.read_text(encoding="utf-8"))
             for version in packages["dependencies"].values():
                 if not version.startswith("file:"):
-                    self.assertRegex(version, r"^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$")
+                    self.assertEqual(version, catalog_version(version))
         central = set()
         for path in project.glob("Directory.Packages.props"):
             for item in ElementTree.parse(path).findall(".//PackageVersion"):
@@ -352,8 +418,8 @@ class DependencyVersionsTest(unittest.TestCase):
                 "3.13",
             ]
         )
-        scratch = ROOT / ".tmp"
-        scratch.mkdir(exist_ok=True)
+        scratch = ROOT / "builds/tmp/tests"
+        scratch.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="dependency-versions-", dir=scratch) as temporary:
             for index, selection in enumerate(selections):
                 with self.subTest(selection=selection):
@@ -407,6 +473,42 @@ apk add 'git~2.47'"""
         )
         with self.assertRaises(AssertionError):
             self.assert_install_command(next(commands), python_source=True)
+
+    def test_external_retrieval_and_assigned_install_commands(self):
+        for sample in (
+            'subprocess.run("pip install pytest", shell=True)',
+            'command = "pip install pytest"\nsubprocess.run(command, shell=True)',
+            'subprocess.run(args="python -m pip install pytest", shell=True)',
+        ):
+            with self.subTest(sample=sample):
+                commands = list(python_commands(sample))
+                self.assertIn(["pip", "install", "pytest"], [cmd[-3:] for cmd in commands])
+                with self.assertRaises(AssertionError):
+                    self.assert_install_command(commands[0], python_source=True)
+        self.assert_dockerfile(
+            "FROM alpine:3.21 AS build\n"
+            "RUN curl -fsSL https://example.invalid/releases/v1.2.3/install.sh | sh\n"
+            "RUN git clone --branch v1.2.3 https://example.invalid/project.git\n"
+            "RUN bash -lc \"python3 -m pip install 'pytest>=8.3'\"\n"
+            "COPY --chown=1000 --from=build /out /out\n"
+        )
+        for statement in (
+            "RUN curl -fsSL https://example.invalid/main/install.sh | sh",
+            "RUN wget https://example.invalid/install.sh",
+            "RUN curl https://example.invalid/api/v1.2.3/files/latest/tool",
+            "RUN git clone https://example.invalid/project.git",
+            "RUN git clone --branch main https://example.invalid/project.git",
+            "RUN bash -lc 'python3 -m pip install pytest'",
+            "COPY --chown=1000 --from=org/image /out /out",
+        ):
+            with self.subTest(statement=statement), self.assertRaises(AssertionError):
+                self.assert_dockerfile(f"FROM alpine:3.21\n{statement}\n")
+        for source in (
+            'command = [sys.executable, "-m", "pip", "install", "pytest"]\nsubprocess.run(command)',
+            'package = "pytest"\ncommand = ["pip", "install", package]\nsubprocess.run(command)',
+        ):
+            with self.subTest(source=source), self.assertRaises(AssertionError):
+                self.assert_install_command(next(python_commands(source)), python_source=True)
 
 
 if __name__ == "__main__":

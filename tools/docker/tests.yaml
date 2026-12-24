@@ -6,12 +6,22 @@ services:
       context: .
       dockerfile: Dockerfile
     working_dir: /workspace
-    command: ["python3", "tools/scripts/tests.py"]
+    command: ["python3", "-m", "tools.scripts.tests"]
     environment:
-      TEMPLATE_BIND_MOUNT_ROOT: /workspace/.tmp/template-bind-mount
+      TEMPLATE_EVIDENCE: ${TEMPLATE_EVIDENCE:-0}
+      TEMPLATE_EVIDENCE_DIR: ${TEMPLATE_EVIDENCE_DIR:-}
+      TEMPLATE_BIND_MOUNT_ROOT: /workspace/builds/tmp/tests/template-bind-mount
     volumes:
       - ../..:/workspace:ro
-      - ../../.tmp/template-bind-mount:/workspace/.tmp/template-bind-mount
+      - type: bind
+        source: ../../.dockerignore
+        target: /workspace/${TEMPLATE_DOTENV_MASK:-.env}
+        read_only: true
+        bind:
+          create_host_path: false
+      - ../../builds/tmp/template-bind-mount:/workspace/builds/tmp/tests/template-bind-mount
+      - ../../builds/tmp:/workspace/builds/tmp
+      - ../../reports/logs:/workspace/reports/logs
     tmpfs:
       - /tmp
-      - /workspace/.tmp:exec
+      - /workspace/builds/tmp/tests:exec

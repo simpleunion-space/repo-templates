@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.3
+
+- The catalog keeps the last successful build in `builds/catalog/` and `builds/site/`, all 22 replaceable projects in `builds/projects/`, and one reviewed bundle in `builds/release/`. Each command refreshes its Markdown summary in `reports/`. Previous local results move to `builds/legacy/`.
+- Added `generate-all` to preview all 22 projects without builds or tests. Catalog checks and release tools now live in `tools/checks/` and `tools/release/`.
+- Catalog commands use `builds/tmp/` for temporary data. After a failure, preparation starts from the beginning. The previous successful release stays available while a new bundle is being checked.
+- TAR.GZ and ZIP archives and their check evidence live directly in `builds/release/`. Archive contents are compared with the tagged sources before upload. The latest attempt is summarized in `reports/release-prepare.md`.
+- Build outputs and all 22 projects are visible in VS Code. Local previews use `builds/site/`. The `release-verify` command builds documentation from the tag to check Pages.
+- The updater handles deep Windows paths, sharing violations, case changes, and recovery after interruption. It retains the journal if a local file conflicts.
+- Publication preserves verified attachments, and `release-verify` compares the published archives and documentation sites on both platforms.
+- Improved local configuration isolation, profile dependency and test checks, archive permission checks, and verification of published releases and sites.
+- Added detailed coverage reports and regressions for preparation, recovery, and historical upgrades.
+
 ## 1.1.2
 
 - Release preparation protects reviewed materials and keeps them under `builds/publication/` independently of `.tmp`. TAR.GZ and ZIP contain the same tree with normalized permissions.

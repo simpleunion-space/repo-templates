@@ -29,7 +29,7 @@ class NamedPythonTests(unittest.TestCase):
         apps = ["python-apiapp", "python-cliapp", "python-webapp", "python-workerapp"]
         cases = [([profile], "Matrix") for profile in apps]
         cases += [([*apps, "python-library"], name) for name in ("Matrix", "Zeta")]
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             for index, (profiles, name) in enumerate(cases):
                 with self.subTest(profiles=profiles, name=name):
                     repository = Path(temporary) / f"project-{index}"
@@ -72,7 +72,7 @@ class NamedPythonTests(unittest.TestCase):
             ("python-workerapp", "Jobs"),
             ("python-workerapp", "Queue"),
         ]
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             output = Path(temporary) / "project"
             named.generate("Demo", components, output)
             manifest = json.loads((output / "templates.json").read_text())
@@ -106,7 +106,7 @@ class NamedPythonTests(unittest.TestCase):
             self.assert_imports_pass_ruff(output)
 
     def test_mixed_branches_and_normalized_name_collisions_rejected(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             target = Path(temporary) / "project"
             with self.assertRaises(ValueError):
                 named.generate(
@@ -127,7 +127,7 @@ class NamedPythonTests(unittest.TestCase):
             self.assertFalse(target.exists())
 
     def test_runtime_dockerfile_without_a_library(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             target = Path(temporary) / "project"
             named.generate("Demo", [("python-apiapp", "PublicApi")], target)
             content = (target / "tools/docker/Dockerfile.api.publicapi").read_text()
@@ -136,7 +136,7 @@ class NamedPythonTests(unittest.TestCase):
             self.assertNotIn("src/library", content)
 
     def test_runtime_paths_do_not_replace_each_other(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             target = Path(temporary) / "project"
             named.generate(
                 "Demo",

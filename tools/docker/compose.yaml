@@ -10,3 +10,9 @@ services:
     tty: true
     volumes:
       - ../..:/workspace
+      - type: bind
+        source: ../../.dockerignore
+        target: "/workspace/${TEMPLATE_DOTENV_MASK:?Use make -f make/Makefile}"
+        read_only: true
+        bind:
+          create_host_path: false

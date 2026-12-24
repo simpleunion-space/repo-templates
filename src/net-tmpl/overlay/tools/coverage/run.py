@@ -306,6 +306,13 @@ def main(solution):
         root / path: settings
         for path, settings in solution_configurations(solution, solution_members, configuration).items()
     }
+    disabled_cli = [project.relative_to(root) for project, _ in cli if project not in selected]
+    if disabled_cli:
+        paths = ", ".join(path.as_posix() for path in disabled_cli)
+        raise ValueError(f"Required CLI smoke projects are disabled in {configuration}: {paths}")
+    if solution_members and not selected:
+        paths = ", ".join(project.as_posix() for project in solution_members)
+        raise ValueError(f"No .NET projects are enabled in {configuration}: {paths}")
     if selected:
         # Test SDK imports are available only after restore. Evaluate the same
         # configuration and platform that the solution uses for each project.
@@ -316,13 +323,9 @@ def main(solution):
             raise ValueError(".NET sources exist but no test projects were selected.")
         print("Coverage N/A: the .NET foundation has no .NET sources.")
         return 77
-    if not selected:
-        print(f"Coverage N/A: the solution selects no .NET projects in {configuration}.")
-        return 77
     active_tests = [project for project in projects if project in selected]
     if not active_tests:
         raise ValueError(f"No test projects are enabled in the {configuration} solution configuration.")
-    cli = [(project, expected) for project, expected in cli if project in selected]
     for project, (project_configuration, platform) in selected.items():
         # dotnet format has no --configuration option. MSBuild receives these
         # properties from the process environment when evaluating a project.

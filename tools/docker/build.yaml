@@ -14,6 +14,12 @@ services:
       TEMPLATE_CATALOG_INPUTS: ${TEMPLATE_CATALOG_INPUTS:-}
     volumes:
       - ../..:/workspace:ro
+      - type: bind
+        source: ../../.dockerignore
+        target: /workspace/${TEMPLATE_DOTENV_MASK:-.env}
+        read_only: true
+        bind:
+          create_host_path: false
       - ../../builds:/workspace/builds
     tmpfs:
       - /tmp

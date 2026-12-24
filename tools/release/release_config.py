@@ -7,12 +7,12 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from tools.generators.release import git
+from tools.scripts.template_paths import git_command
 
 HOSTS = {
     "github": ("github.com", "GITHUB_API_TOKEN", "GITHUB_REPOSITORY"),
     "gitverse": ("gitverse.ru", "GITVERSE_API_TOKEN", "GITVERSE_REPOSITORY"),
 }
-TOKEN_KEYS = tuple(settings[1] for settings in HOSTS.values())
 MAKE_ENV = ("MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS", "GNUMAKEFLAGS")
 ENV_FILE = "PUBLISH_ENV_FILE"
 GIT_TIMEOUT = 120
@@ -85,10 +85,8 @@ def public_git(root, *arguments):
         GIT_NO_LAZY_FETCH="1",
         GIT_OPTIONAL_LOCKS="0",
     )
-    command = [
-        "git",
-        "-C",
-        str(root),
+    command = git_command(
+        root,
         "-c",
         "credential.helper=",
         "-c",
@@ -96,7 +94,7 @@ def public_git(root, *arguments):
         "-c",
         "http.sslVerify=true",
         *arguments,
-    ]
+    )
     for attempt in range(2):
         try:
             return subprocess.run(
@@ -112,7 +110,8 @@ def unity_env_file(root, environment):
     return (root / Path(environment.get("UNITY_ENV_FILE") or ".env")).resolve()
 
 
-def credentials(root, environment):
+def credentials(root, environment, *, hosts=HOSTS):
+    token_keys = tuple(HOSTS[host][1] for host in hosts)
     explicit = environment.get(ENV_FILE)
     path = root / Path(explicit or ".env")
     values = {}
@@ -124,15 +123,15 @@ def credentials(root, environment):
         for line in contents.splitlines():
             key, equals, value = line.partition("=")
             key = key.strip()
-            if equals and key in TOKEN_KEYS:
+            if equals and key in token_keys:
                 if key in values:
                     raise ValueError(f"Duplicate publication credential {key} in {path}")
                 value = value.strip()
                 if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
                     value = value[1:-1]
                 values[key] = value
-    values.update((key, environment[key]) for key in TOKEN_KEYS if key in environment)
-    missing = [key for key in TOKEN_KEYS if not values.get(key, "").strip()]
+    values.update((key, environment[key]) for key in token_keys if key in environment)
+    missing = [key for key in token_keys if not values.get(key, "").strip()]
     if missing:
         raise ValueError(f"Set {', '.join(missing)} in {path} or the process environment")
     return values

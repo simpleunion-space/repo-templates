@@ -1,6 +1,9 @@
 """Validate and normalize the portable template record without the catalog."""
 
+import json
 import re
+from functools import cache
+from pathlib import Path
 
 if __package__:
     from .template_paths import managed_path, portable_path
@@ -70,6 +73,11 @@ CURRENT_BASE_FILES = (
     "tools/scripts/template_paths.py",
     "tools/scripts/run_unit_tests.py",
 )
+PROFILE_FILES_113 = {
+    "python": ("tools/scripts/build_inputs.py", "tools/scripts/package_metadata.py"),
+    "mkdocs-site": ("tools/scripts/build_inputs.py",),
+    "net-unity": ("tools/scripts/build_inputs.py",),
+}
 TOKEN_NAMES = frozenset(
     {
         "APIAPP_NAME",
@@ -187,10 +195,12 @@ def expected_profiles(generation):
     return profiles
 
 
-def minimum_contract(generation, legacy, profiles=()):
+def minimum_contract(generation, legacy, profiles=(), *, release_numbers=(1, 1, 2)):
     files = (*BASE_FILES, f"{generation['name']}.code-workspace")
     if not legacy:
         files += CURRENT_BASE_FILES
+    if release_numbers >= (1, 1, 3):
+        files += tuple(path for profile in profiles for path in PROFILE_FILES_113.get(profile, ()))
     directories = dict.fromkeys(BASE_DIRECTORIES, "directory")
     if legacy and "ansible" in profiles:
         # The 1.0.x Ansible overlay made docs optional. Preserve replay of that contract.
@@ -249,6 +259,57 @@ def compact_generation(generation, profiles):
     return result
 
 
+@cache
+def net_names():
+    """Read the same profile data in the catalog and in a standalone .NET project."""
+    policy = Path(__file__).with_name("dotnet_names.json")
+    if not policy.is_file() and __package__:
+        policy = Path(__file__).parents[2] / "src/net-tmpl/overlay/tools/scripts/dotnet_names.json"
+    try:
+        return json.loads(policy.read_text(encoding="utf-8"))
+    except OSError as error:
+        raise ValueError(f"Missing .NET naming policy: {policy}") from error
+
+
+def require_csharp_name(name, label):
+    rules = net_names()
+    if any(
+        not re.fullmatch(rules["identifier"], part) or part in rules["keywords"]
+        for part in name.split(".")
+    ):
+        raise ValueError(f"{label} must use valid C# namespace segments: {name}")
+
+
+def require_net_components(names):
+    reserved = net_names()["reserved"]
+    for name in names:
+        if name.casefold() in reserved:
+            raise ValueError(
+                f"A .NET component conflicts with a language or framework name: {name}"
+            )
+
+
+def validate_net_contract(generation, required):
+    """Check namespace syntax and bind component names to their rendered contract."""
+    require_csharp_name(generation["name"], "generation.name")
+    if generation["mode"] == "profiles":
+        components = {key: generation[key] for key in NAME_PROFILES if key in generation}
+    else:
+        components = {
+            f"components[{index}].name": entry["name"]
+            for index, entry in enumerate(generation["components"])
+        }
+        require_net_components(components.values())
+    if len({name.casefold() for name in components.values()}) != len(components):
+        raise ValueError("Duplicate .NET component name in templates.json")
+    for field, name in components.items():
+        require_csharp_name(name, f"generation.{field}")
+        if required.get(f"src/{name}") != "directory":
+            raise ValueError(
+                f"generation.{field} disagrees with the required source path src/{name}"
+            )
+
+
 def normalized_receipt(receipt):
     fields(
         receipt,
@@ -301,9 +362,16 @@ def normalized_receipt(receipt):
         seen.add(path.casefold())
         if row["status"] == "required":
             required[path] = row["kind"]
-    for path, kind in minimum_contract(generation, legacy, profiles).items():
+    for path, kind in minimum_contract(
+        generation, legacy, profiles, release_numbers=release_numbers
+    ).items():
         if required.get(path) != kind:
-            raise ValueError(f"Missing required base path requirement: {path} ({kind})")
+            label = (
+                "profile" if any(path in files for files in PROFILE_FILES_113.values()) else "base"
+            )
+            raise ValueError(f"Missing required {label} path requirement: {path} ({kind})")
+    if release_numbers >= (1, 1, 3) and "net" in profiles:
+        validate_net_contract(generation, required)
     if "managedPaths" in receipt:
         paths = receipt["managedPaths"]
         if not isinstance(paths, list):

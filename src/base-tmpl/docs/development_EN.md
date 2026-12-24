@@ -22,6 +22,13 @@ Compose names and run `make -f make/Makefile verify VERIFY_BUILD=0`. This mode u
 local images without pulling or building. It removes the isolated run's containers
 and networks and retains the prepared images.
 
+For the standard `verify`, `build` and `tests` tasks, Make disables automatic
+loading of the root `.env` in Compose. A read-only `.dockerignore`
+mount covers `/workspace/.env` when the host file exists. With no host file,
+that path stays absent. The `.env.example` file remains available. When adding
+a task that mounts the entire project, copy the guard from `tools/docker/verify.yaml`.
+The `up` and `down` commands pass the root `.env` for runtime interpolation.
+
 Extend the profile's `tools/scripts/verify.py` after the base check, or use
 `VERIFY_EXTRA_COMPOSE_FILE` for additional verification services.
 `BUILD_COMPOSE_FILE` and `TESTS_COMPOSE_FILE` select the build and test
@@ -62,3 +69,5 @@ separated by spaces. Both modes default to all services in
 
 Make calls Docker Compose directly. If the selected mode has no Compose file,
 the target reports that the environment is inapplicable.
+
+The base profile discovers `tests/**/test_*.py` even in nested directories without `__init__.py`. It ignores local `.venv`, `.tmp` and cache directories. Each discovered module must run at least one passing test.

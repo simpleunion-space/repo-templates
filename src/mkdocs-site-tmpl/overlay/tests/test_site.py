@@ -4,13 +4,14 @@ import os
 import subprocess
 import sys
 import unittest
+from contextlib import chdir
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 import yaml
+from mkdocs.exceptions import Abort
 from mkdocs.structure.files import File
-
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -30,6 +31,43 @@ def navigation_pages(node):
 
 
 class SiteTests(unittest.TestCase):
+    def test_build_keeps_local_files_out_of_public_site(self):
+        scratch = ROOT / ".tmp"
+        scratch.mkdir(exist_ok=True)
+        sys.path.insert(0, str(ROOT / "tools/scripts"))
+        from build import build_site
+
+        with TemporaryDirectory(prefix="mkdocs-local-inputs-", dir=scratch) as temporary:
+            path = Path(temporary).resolve()
+            docs = path / "src/site"
+            docs.mkdir(parents=True)
+            (docs / "index.md").write_text("# Home\n", encoding="utf-8")
+            (docs / "public.txt").write_text("public asset\n", encoding="utf-8")
+            (docs / "fixture.pem").write_text("synthetic local secret\n", encoding="utf-8")
+            (docs / ".env").write_text("SYNTHETIC_KEY=local\n", encoding="utf-8")
+            config = yaml.safe_load((ROOT / "mkdocs.yml").read_text(encoding="utf-8"))
+            config["nav"] = ["index.md"]
+            (path / "mkdocs.yml").write_text(yaml.safe_dump(config), encoding="utf-8")
+            output = path / "site"
+            with chdir(path):
+                build_site(output)
+            self.assertTrue((output / "index.html").is_file())
+            self.assertTrue((output / "public.txt").is_file())
+            self.assertFalse((output / "fixture.pem").exists())
+            self.assertFalse((output / ".env").exists())
+            self.assertTrue((docs / "fixture.pem").is_file())
+            self.assertTrue((docs / ".env").is_file())
+            (docs / "index.md").write_text(
+                "# Home\n\n[broken](#missing-anchor)\n", encoding="utf-8"
+            )
+            with (
+                chdir(path),
+                self.assertLogs("mkdocs", level="WARNING") as diagnostic,
+                self.assertRaises(Abort),
+            ):
+                build_site(path / "broken-site")
+            self.assertTrue(any("missing-anchor" in message for message in diagnostic.output))
+
     def test_navigation_pages_exist(self):
         config = yaml.safe_load((ROOT / "mkdocs.yml").read_text(encoding="utf-8"))
         pages = list(navigation_pages(config.get("nav", [])))
@@ -60,7 +98,9 @@ class SiteTests(unittest.TestCase):
             path = Path(temporary)
             docs = path / "site"
             (docs / "guides").mkdir(parents=True)
-            (docs / "guides/install.md").write_text("# Install\n\n## Requirements\n", encoding="utf-8")
+            (docs / "guides/install.md").write_text(
+                "# Install\n\n## Requirements\n", encoding="utf-8"
+            )
             (docs / "guides/config file.md").write_text("# Configuration\n", encoding="utf-8")
             config = yaml.safe_load((ROOT / "mkdocs.yml").read_text(encoding="utf-8"))
             config.update(docs_dir="site", site_dir="build", nav=nav)
@@ -88,8 +128,12 @@ class SiteTests(unittest.TestCase):
         pages = {"index.md", *navigation_pages(config.get("nav", []))}
         for page in sorted(pages):
             with self.subTest(page=page):
-                path = Path(File(page, str(docs), str(site), use_directory_urls=False).abs_dest_path)
-                self.assertTrue(path.resolve().is_relative_to(site.resolve()) and path.is_file(), path)
+                path = Path(
+                    File(page, str(docs), str(site), use_directory_urls=False).abs_dest_path
+                )
+                self.assertTrue(
+                    path.resolve().is_relative_to(site.resolve()) and path.is_file(), path
+                )
 
 
 if __name__ == "__main__":

@@ -5,7 +5,13 @@ from rest_framework.response import Response
 
 @api_view(["GET"])
 def health(request):
-    return Response({"status": "ok", "project": {{PYTHON_PROJECT_NAME_EXPRESSION}}})
+    return Response(
+        {
+            "status": "ok",
+            "project": {{PYTHON_PROJECT_NAME_EXPRESSION}},
+            "component": "{{PYTHON_PACKAGE}}_api",
+        }
+    )
 
 
 urlpatterns = [path("health", health, name="health")]

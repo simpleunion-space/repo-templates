@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tools.scripts import release_pages as pages
+from tools.release import release_pages as pages
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -28,8 +28,10 @@ def fixture_site(version):
 
 class SitePreparationTests(unittest.TestCase):
     def setUp(self):
-        (ROOT / ".tmp").mkdir(exist_ok=True)
-        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory(dir=ROOT / ".tmp")))
+        (ROOT / "builds/tmp/tests").mkdir(parents=True, exist_ok=True)
+        self.directory = Path(
+            self.enterContext(tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests"))
+        )
         self.site = self.directory / "site"
         self.site.mkdir()
 

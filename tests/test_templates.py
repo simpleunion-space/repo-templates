@@ -426,6 +426,7 @@ class TemplateCatalogTests(unittest.TestCase):
             {
                 "test_build_catalog.py",
                 "test_ci_checks.py",
+                "test_generate_all.py",
                 "test_contract_rename.py",
                 "test_dependency_versions.py",
                 "test_generator_paths.py",
@@ -446,6 +447,7 @@ class TemplateCatalogTests(unittest.TestCase):
                 "test_root_coverage.py",
                 "test_release_workflow.py",
                 "test_release_pages.py",
+                "test_release_verification.py",
                 "test_versioned_update.py",
             },
             {path.name for path in (ROOT / "tests").iterdir() if path.is_file()},
@@ -480,11 +482,13 @@ class TemplateCatalogTests(unittest.TestCase):
         )
         self.assertEqual(
             (base_template / ".dockerignore").read_text(encoding="utf-8"),
-            (ROOT / ".dockerignore").read_text(encoding="utf-8").removesuffix("build/\n"),
+            (ROOT / ".dockerignore")
+            .read_text(encoding="utf-8")
+            .removesuffix("[bB][uU][iI][lL][dD]/\n"),
         )
         expected_gitignore = (base_template / ".gitignore").read_text(encoding="utf-8")
         self.assertEqual(
-            expected_gitignore + "/build/\n",
+            expected_gitignore + "/[bB][uU][iI][lL][dD]/\n",
             (ROOT / ".gitignore").read_text(encoding="utf-8"),
         )
         expected_workspace = (
@@ -492,10 +496,16 @@ class TemplateCatalogTests(unittest.TestCase):
             .read_text(encoding="utf-8")
             .replace("{{PRJ_NAME}}", "repo-template")
         )
-        self.assertEqual(
-            expected_workspace,
-            (ROOT / "repo-template.code-workspace").read_text(encoding="utf-8"),
-        )
+        catalog_settings = json.loads(
+            (ROOT / "repo-template.code-workspace").read_text(encoding="utf-8")
+        )["settings"]
+        expected = json.loads(expected_workspace)["settings"]
+        exclusions = expected["files.exclude"]
+        exclusions.pop("**/builds")
+        exclusions.update({"builds/tmp": True, ".tmp": True})
+        expected["search.exclude"][".tmp"] = True
+        expected["files.watcherExclude"][".tmp/**"] = True
+        self.assertEqual(expected, catalog_settings)
 
         verify = (ROOT / "tools" / "scripts" / "verify.py").read_text(encoding="utf-8")
         self.assertIn("verify_template", verify)
@@ -519,6 +529,7 @@ class TemplateCatalogTests(unittest.TestCase):
             {
                 "test_build_catalog.py",
                 "test_ci_checks.py",
+                "test_generate_all.py",
                 "test_contract_rename.py",
                 "test_dependency_versions.py",
                 "test_generator_paths.py",
@@ -539,6 +550,7 @@ class TemplateCatalogTests(unittest.TestCase):
                 "test_root_coverage.py",
                 "test_release_workflow.py",
                 "test_release_pages.py",
+                "test_release_verification.py",
                 "test_versioned_update.py",
             },
             {path.name for path in (ROOT / "tests").iterdir() if path.is_file()},
@@ -569,7 +581,8 @@ class TemplateCatalogTests(unittest.TestCase):
         requirements = ROOT / "tools/docker/requirements-dev.txt"
         pins = requirements.read_text(encoding="utf-8").splitlines()
         self.assertEqual(
-            {"coverage", "pyyaml", "ruff", "yamllint"}, {pin.split("==")[0] for pin in pins}
+            {"coverage", "pyyaml", "ruff", "yamllint", "packaging"},
+            {re.split(r"[<>=!~]", pin, maxsplit=1)[0].strip() for pin in pins},
         )
         self.assertIn("COPY requirements-dev.txt /tmp/catalog-requirements-dev.txt", dockerfile)
         self.assertIn("pip install --no-cache-dir -r /tmp/catalog-requirements-dev.txt", dockerfile)
@@ -622,7 +635,7 @@ class TemplateCatalogTests(unittest.TestCase):
             self.assertFalse(any((ROOT / host / "workflows").glob("*.y*ml")))
         makefile = (ROOT / "make/Makefile").read_text(encoding="utf-8")
         self.assertIn("release-prepare release-publish:", makefile)
-        self.assertIn("tools.scripts.release_workflow $(@:release-%=%)", makefile)
+        self.assertIn("tools.release.release_workflow $(@:release-%=%)", makefile)
 
     def test_github_catalog_integration_is_root_only(self) -> None:
         github = ROOT / ".github"
@@ -880,7 +893,7 @@ class TemplateCatalogTests(unittest.TestCase):
         self.assertFalse((SOURCE / "unity-tmpl").exists())
 
     def test_generator_is_deterministic_for_every_profile(self) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             root = Path(temporary)
             for profile in PROFILES:
                 with self.subTest(profile=profile):
@@ -899,7 +912,7 @@ class TemplateCatalogTests(unittest.TestCase):
                     )
 
     def test_generator_supports_individual_api_and_worker_names(self) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             destination = Path(temporary) / "project"
             command = [
                 sys.executable,
@@ -927,7 +940,7 @@ class TemplateCatalogTests(unittest.TestCase):
             self.assertFalse(unresolved_token_paths(destination))
 
     def test_generator_composes_custom_api_worker_web_and_library_names(self) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             destination = Path(temporary) / "project"
             command = [
                 sys.executable,
@@ -981,7 +994,7 @@ class TemplateCatalogTests(unittest.TestCase):
             self.assertFalse(unresolved_token_paths(destination))
 
     def test_generator_combines_dotnet_profiles(self) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             destination = Path(temporary) / "project"
             selected = ("net-webapp", "net-workerapp", "net-library")
             result = self.generate(destination, "net-apiapp", *selected)
@@ -1065,7 +1078,7 @@ class TemplateCatalogTests(unittest.TestCase):
             )
         )
 
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             root = Path(temporary)
             for index, selected in enumerate(combinations):
                 destination = root / str(index)
@@ -1109,7 +1122,7 @@ class TemplateCatalogTests(unittest.TestCase):
                     self.assertEqual(expected_services, set(compose["services"]), selected)
 
     def test_generator_combines_unity_with_dotnet_components(self) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             destination = Path(temporary) / "project"
             command = [
                 sys.executable,
@@ -1185,7 +1198,7 @@ class TemplateCatalogTests(unittest.TestCase):
             self.assertFalse(unresolved_token_paths(destination))
 
     def test_composed_profiles_still_reject_unlisted_overlay_collisions(self) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             root = Path(temporary)
             catalog = root / "catalog"
             shutil.copytree(SOURCE, catalog / "src")
@@ -1219,7 +1232,7 @@ class TemplateCatalogTests(unittest.TestCase):
             self.assertFalse(destination.exists())
 
     def test_python_runtime_ports_settings_and_version_override(self) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             dest = Path(temporary) / "project"
             generated = self.run_generator(
                 [
@@ -1286,7 +1299,7 @@ class TemplateCatalogTests(unittest.TestCase):
                     self.assertEqual("test-only", override["SECRET_KEY"])
 
     def test_project_policy_can_exempt_english_root_documents(self) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             destination = Path(temporary) / "base-project"
             generated = self.run_generator(
                 [
@@ -1323,7 +1336,7 @@ class TemplateCatalogTests(unittest.TestCase):
             self.assertNotEqual(0, result.returncode)
 
     def test_local_contract_checks_composed_required_paths_and_optional_types(self) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             destination = Path(temporary) / "самостоятельный проект"
             result = self.generate(destination, "python-apiapp", "python-workerapp")
             self.assertEqual(0, result.returncode, result.stderr)
@@ -1371,7 +1384,8 @@ class TemplateCatalogTests(unittest.TestCase):
         profiles = ("net-cliapp", "net-workerapp", "net-webapp", "net-desktopapp")
         bind_run_root = bind_mount_root / f"template-bind-mount-{uuid.uuid4().hex}"
         bind_run_root.mkdir()
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        self.addCleanup(shutil.rmtree, bind_run_root)
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             reference_root = Path(temporary)
             for profile in profiles:
                 with self.subTest(profile=profile):
@@ -1388,7 +1402,7 @@ class TemplateCatalogTests(unittest.TestCase):
                     )
 
     def test_shared_verifier_scans_docs_and_tokens_but_prunes_runtime_artifacts(self) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             root = Path(temporary)
             destination = root / "project"
             result = self.run_generator(
@@ -1482,7 +1496,7 @@ class TemplateCatalogTests(unittest.TestCase):
             custom_token.unlink()
 
     def test_tree_snapshot_detects_post_generation_drift(self) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             destination = Path(temporary) / "base"
             result = self.run_generator(
                 [
@@ -1606,7 +1620,7 @@ class TemplateCatalogTests(unittest.TestCase):
                 "tests/.gitkeep",
             ),
         }
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             temporary_root = Path(temporary)
             for profile, paths in expected_paths.items():
                 destination = temporary_root / profile
@@ -1629,7 +1643,7 @@ class TemplateCatalogTests(unittest.TestCase):
                     self.assertFalse((destination / "build").exists(), profile)
 
     def test_generator_rejects_nonempty_destination_and_retired_profiles(self) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             root = Path(temporary)
             destination = root / "not-empty"
             destination.mkdir()
@@ -1658,6 +1672,31 @@ class TemplateCatalogTests(unittest.TestCase):
                     self.assertNotEqual(0, result.returncode)
                     self.assertIn(error_text, result.stdout + result.stderr)
                     self.assertFalse(candidate.exists())
+
+    def test_all_standard_workspace_mounts_cover_the_root_dotenv(self) -> None:
+        paths = [*(ROOT / "tools/docker").glob("*.yaml"), *SOURCE.rglob("*.yaml")]
+        for path in paths:
+            text = path.read_text(encoding="utf-8")
+            if "../..:/workspace" not in text:
+                continue
+            with self.subTest(path=path):
+                if "services:" not in text:
+                    text = "services:\n" + text.replace("{{COMPOSE_SERVICE_NAME}}", "extra")
+                document = yaml.safe_load(text)
+                for service in document["services"].values():
+                    volumes = service.get("volumes", [])
+                    if not any(str(v).startswith("../..:/workspace") for v in volumes):
+                        continue
+                    masks = [
+                        v
+                        for v in volumes
+                        if isinstance(v, dict) and v.get("source") == "../../.dockerignore"
+                    ]
+                    self.assertEqual(1, len(masks))
+                    mask = masks[0]
+                    self.assertTrue(mask["read_only"])
+                    self.assertFalse(mask["bind"]["create_host_path"])
+                    self.assertTrue(mask["target"].startswith("/workspace/${TEMPLATE_DOTENV_MASK:"))
 
     def test_compose_scripts_and_linter_templates(self) -> None:
         for profile in PROFILES:
@@ -1705,7 +1744,7 @@ class TemplateCatalogTests(unittest.TestCase):
         self.assertNotIn("TEMPLATE_BIND_MOUNT_ROOT", root_verify)
         root_tests = (ROOT / "tools" / "docker" / "tests.yaml").read_text(encoding="utf-8")
         self.assertIn("TEMPLATE_BIND_MOUNT_ROOT", root_tests)
-        self.assertIn("../../.tmp/template-bind-mount", root_tests)
+        self.assertIn("../../builds/tmp/template-bind-mount", root_tests)
         root_build = (ROOT / "tools" / "docker" / "build.yaml").read_text(encoding="utf-8")
         self.assertIn("../../builds:/workspace/builds", root_build)
         base_preflight = (

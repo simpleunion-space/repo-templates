@@ -17,7 +17,7 @@ class EntrypointTests(unittest.TestCase):
         return subprocess.run(command, cwd=ROOT, text=True, capture_output=True, check=False)
 
     def test_make_and_engine_share_named_generation_for_unicode_path(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             parent = Path(temporary) / "каталог с пробелом"
             direct = parent / "direct"
             make_output = parent / "make"
@@ -59,7 +59,7 @@ class EntrypointTests(unittest.TestCase):
             )
 
     def test_invalid_combinations_fail_without_destination(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             root = Path(temporary)
             for index, selections in enumerate(
                 (
@@ -78,7 +78,7 @@ class EntrypointTests(unittest.TestCase):
                     self.assertFalse(dest.exists())
 
     def test_mixed_generation_modes_rejected_in_engine(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             dest = Path(temporary) / "unused"
             result = self.invoke(
                 [
@@ -97,7 +97,7 @@ class EntrypointTests(unittest.TestCase):
             self.assertFalse(dest.exists())
 
     def test_make_exposes_version_and_application_names(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             dest = Path(temporary) / "project"
             result = self.invoke(
                 [
@@ -124,7 +124,7 @@ class EntrypointTests(unittest.TestCase):
             self.assertTrue((dest / "src/Demo.Core/Demo.Core.csproj").is_file())
 
     def test_make_rejects_unsupported_dotnet_versions_before_publication(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             dest = Path(temporary) / "project"
             for selection in ("PROFILE=net-apiapp", "COMPONENTS=net-apiapp=Gateway"):
                 for option in ("TARGET_FRAMEWORK=net9.0", "DOTNET_SDK_VERSION=9.0.100"):
@@ -137,7 +137,7 @@ class EntrypointTests(unittest.TestCase):
                         self.assertFalse(dest.exists())
 
     def test_make_treats_values_as_data(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             root = Path(temporary)
             marker = root / "injected"
             dest = root / "output"
@@ -149,7 +149,7 @@ class EntrypointTests(unittest.TestCase):
             self.assertFalse(dest.exists())
 
     def test_concurrent_named_publication_preserves_the_winner(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             dest = Path(temporary) / "new project"
             commands = [
                 [

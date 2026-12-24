@@ -17,7 +17,7 @@ from unittest import mock
 from tools.generators import generate_repository, named, release
 from tools.scripts import template_paths, verify_template
 
-ROOT = Path(__file__).resolve().parents[1] / ".tmp"
+ROOT = Path(__file__).resolve().parents[1] / "builds/tmp/tests"
 
 
 class PublicationTests(unittest.TestCase):
@@ -91,6 +91,14 @@ class TaggedRenderingTests(unittest.TestCase):
             staged = Path(args[-1])
             self.assertEqual("utf-8", options["env"]["PYTHONIOENCODING"])
             self.assertEqual("utf-8", options["encoding"])
+            self.assertIn("-I", args)
+            self.assertIn("-B", args)
+            self.assertGreater(options["timeout"], 0)
+            self.assertNotIn("PYTHONPATH", options["env"])
+            self.assertNotIn("GIT_DIR", options["env"])
+            self.assertNotIn("UNITY_SERVICE_ACCOUNT_SECRET", options["env"])
+            self.assertEqual(options["env"]["TEMP"], options["env"]["TMP"])
+            self.assertEqual(options["env"]["TEMP"], options["env"]["TMPDIR"])
             self.assertFalse(staged.exists())
             staged.mkdir()
             attempts.append(staged.parent)
@@ -106,7 +114,17 @@ class TaggedRenderingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=ROOT) as temp:
             scratch = Path(temp)
             output = scratch / "target"
-            with mock.patch.object(release.subprocess, "run", side_effect=replay):
+            with (
+                mock.patch.object(release.subprocess, "run", side_effect=replay),
+                mock.patch.dict(
+                    os.environ,
+                    {
+                        "PYTHONPATH": "fixture",
+                        "GIT_DIR": "fixture",
+                        "UNITY_SERVICE_ACCOUNT_SECRET": "fixture",
+                    },
+                ),
+            ):
                 result = release.render("1.0.6", self.archive("1.0.6"), scratch, output, [])
             self.assertEqual(2, len(set(attempts)))
             self.assertEqual("release", result["source"])
@@ -119,14 +137,161 @@ class TaggedRenderingTests(unittest.TestCase):
                 release.render("1.0.3", self.archive("1.0.2"), scratch, scratch / "target", [])
             self.assertFalse((scratch / "target").exists())
 
+    def test_long_tagged_entry_imports_its_sibling(self):
+        entry = b"""import argparse
+import json
+from pathlib import Path
+import named
+parser = argparse.ArgumentParser()
+parser.add_argument("--destination", type=Path, required=True)
+args = parser.parse_args()
+args.destination.mkdir()
+(args.destination / "templates.json").write_text(json.dumps({
+    "templates": [{"version": named.VERSION}]
+}), encoding="utf-8")
+"""
+        payload = io.BytesIO()
+        with tarfile.open(fileobj=payload, mode="w") as archive:
+            for name, contents in (
+                ("catalog/VERSION", b"1.0.0\n"),
+                ("catalog/tools/generators/generate_repository.py", entry),
+                ("catalog/tools/generators/named.py", b'VERSION = "1.0.0"\n'),
+            ):
+                member = tarfile.TarInfo(name)
+                member.size = len(contents)
+                archive.addfile(member, io.BytesIO(contents))
+        with tempfile.TemporaryDirectory(dir=named.filesystem_path(ROOT)) as temporary:
+            scratch = Path(temporary) / "Проект с пробелами"
+            while len(str(scratch / "catalog/tools/generators/generate_repository.py")) < 310:
+                scratch /= "deep_1234567890"
+            scratch.mkdir(parents=True)
+            result = release.render("1.0.0", payload.getvalue(), scratch, scratch / "target", [])
+            self.assertEqual([{"version": "1.0.0"}], result["templates"])
+
+
+class GitPathsTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows native path limits")
+    def test_external_git_refuses_its_root_before_work_tree_outputs(self):
+        logical = template_paths.logical_path
+        physical = template_paths.filesystem_path
+        with tempfile.TemporaryDirectory(dir=physical(ROOT)) as temporary:
+            root = logical(temporary) / "Проект с пробелами"
+            while template_paths.windows_length(root) < 280:
+                root /= "directory_123456"
+            physical(root).mkdir(parents=True)
+            try:
+                template_paths.run_git(root, "rev-parse", "--show-toplevel")
+            except template_paths.GitPathError as problem:
+                self.assertIn("UTF-16 units", str(problem))
+                self.assertIn("shorter", str(problem))
+            else:
+                self.skipTest("Git can open the long root on this host")
+            self.assertFalse(any(physical(root).iterdir()))
+
+    def test_component_limit_is_separate_from_directory_depth(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as temporary:
+            root = Path(temporary)
+            file = template_paths.filesystem_path(root / ("x" * 256))
+            with self.assertRaises(OSError):
+                file.touch()
+            self.assertFalse(any(root.iterdir()))
+
+    def test_long_path_counts_supplementary_characters_in_windows_units(self):
+        prefix = ROOT / "Unicode с пробелами"
+        self.assertEqual(
+            template_paths.windows_length(str(prefix)) + 2,
+            template_paths.windows_length(str(prefix) + "\U00010400"),
+        )
+
+    @unittest.skipUnless(os.name == "nt", "Windows drive and UNC spelling")
+    def test_git_keeps_the_logical_spelling_of_local_and_network_paths(self):
+        for root in (Path(r"C:\Пример проекта"), Path(r"\\server\share\Проект с пробелами")):
+            with self.subTest(root=root):
+                extended = template_paths.filesystem_path(root)
+                self.assertEqual(root, template_paths.logical_path(extended))
+                self.assertEqual(extended, template_paths.filesystem_path(extended))
+                command = template_paths.git_command(extended, "status")
+                self.assertIn("core.longpaths=true", command)
+                self.assertEqual(str(root), command[command.index("-C") + 1])
+
+    def test_git_path_failure_is_not_an_absent_tag(self):
+        for diagnostic in (b"fatal: Filename too long", b"error: File name too long"):
+            result = subprocess.CompletedProcess(["git", "archive"], 128, b"", diagnostic)
+            with (
+                mock.patch.object(template_paths.subprocess, "run", return_value=result),
+                self.assertRaisesRegex(template_paths.GitPathError, "UTF-16 units, exit 128"),
+            ):
+                release.read_archive(ROOT, "1.1.0")
+
+    def test_git_archive_preserves_an_unrelated_io_diagnostic(self):
+        result = subprocess.CompletedProcess(
+            ["git", "archive"], 128, b"", b"fatal: cannot open tree"
+        )
+        with (
+            mock.patch.object(template_paths.subprocess, "run", return_value=result),
+            self.assertRaisesRegex(ValueError, "Git archive.*exit 128.*cannot open tree"),
+        ):
+            release.read_archive(ROOT, "1.1.0")
+
+    def test_git_status_does_not_hide_traversal_warning(self):
+        result = subprocess.CompletedProcess(
+            ["git", "status"], 0, b"", b"warning: could not open directory 'x/': Filename too long"
+        )
+        with (
+            mock.patch.object(template_paths.subprocess, "run", return_value=result),
+            self.assertRaisesRegex(ValueError, "Git could not inspect"),
+        ):
+            template_paths.run_git(ROOT, "status", "--porcelain")
+
+    def test_git_status_reports_deep_file(self):
+        with tempfile.TemporaryDirectory(dir=named.filesystem_path(ROOT)) as temporary:
+            repository = Path(temporary)
+            template_paths.run_git(repository, "init", "--quiet")
+            directory = repository
+            while len(str(directory)) < 300:
+                directory /= "deep_1234567890"
+            directory.mkdir(parents=True)
+            file = directory / "untracked.txt"
+            file.touch()
+            status = template_paths.run_git(
+                repository, "status", "--porcelain", "--untracked-files=all"
+            ).stdout
+            self.assertIn(file.relative_to(repository).as_posix().encode(), status)
+
 
 class StrictFilesystemTests(unittest.TestCase):
+    def test_overlay_conflicting_spelling_fails_before_copy(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as temporary:
+            folder = Path(temporary)
+            base, overlay, target = (folder / name for name in ("base", "overlay", "target"))
+            for path in (base, overlay, target):
+                path.mkdir()
+            (base / "README.md").write_text("original", encoding="utf-8")
+            (overlay / "readme.md").write_text("conflicting", encoding="utf-8")
+            (overlay / "new.txt").touch()
+            generate_repository.copy_overlay(base, target)
+            with self.assertRaisesRegex(ValueError, "Template path collision"):
+                generate_repository.copy_overlay(overlay, target)
+            self.assertEqual(["README.md"], [path.name for path in target.iterdir()])
+            self.assertEqual("original", (target / "README.md").read_text(encoding="utf-8"))
+
+    def test_strict_entries_rejects_an_independent_file_violation(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as temporary:
+            root = Path(temporary)
+            (root / "source").touch()
+            try:
+                os.link(root / "source", root / "alias")
+            except OSError:
+                self.skipTest("This filesystem cannot create a test hardlink")
+            with self.assertRaisesRegex(ValueError, "shared file"):
+                named.strict_entries(root)
+
     def test_expands_makefiles_and_rejects_remaining_tokens_before_publication(self):
         with tempfile.TemporaryDirectory(dir=ROOT) as temp:
             root = Path(temp)
             catalog = root / "catalog"
             base = catalog / "src/base-tmpl"
-            shutil.copytree(ROOT.parent / "src/base-tmpl", base)
+            shutil.copytree(ROOT.parents[2] / "src/base-tmpl", base)
             (catalog / "VERSION").write_text("1.0.0\n", encoding="utf-8")
             for name in ("make/extra.mk", "src/Makefile"):
                 (base / name).write_text("PROJECT := {{PRJ_NAME}}\n", encoding="utf-8")
@@ -251,7 +416,7 @@ class StrictFilesystemTests(unittest.TestCase):
     def test_generation_rejects_an_incomplete_contract_before_writing_receipt(self):
         with tempfile.TemporaryDirectory(dir=ROOT) as temp:
             catalog = Path(temp) / "catalog"
-            source = ROOT.parent / "src/base-tmpl"
+            source = ROOT.parents[2] / "src/base-tmpl"
             base = catalog / "src/base-tmpl"
             shutil.copytree(source, base)
             (catalog / "VERSION").write_text("1.1.2\n", encoding="utf-8")

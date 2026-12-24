@@ -31,8 +31,8 @@ def main():
     package = args.coverlet_package
     if package.name != PACKAGE or not package.is_file():
         parser.error(f"provide {PACKAGE}")
-    scratch = ROOT / ".tmp"
-    scratch.mkdir(exist_ok=True)
+    scratch = ROOT / "builds/tmp/tests"
+    scratch.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="cli-offline-image-", dir=scratch) as temporary:
         context = Path(temporary)
         feed = context / "feed"

@@ -40,20 +40,25 @@ def main():
         "docs/root-coverage.md",
         "docs/root-coverage_EN.md",
         "tools/generators/generate_repository.py",
+        "tools/generators/generate_all.py",
+        "tools/generators/profile_sets.py",
         "tools/generators/update_repository.py",
-        "tools/scripts/check_root_coverage.py",
-        "tools/scripts/release_publish.py",
-        "tools/scripts/release_workflow.py",
-        "tools/scripts/release_config.py",
-        "tools/scripts/release_pages.py",
+        "tools/checks/check_root_coverage.py",
+        "tools/release/release_publish.py",
+        "tools/release/release_workflow.py",
+        "tools/release/release_config.py",
+        "tools/release/release_pages.py",
+        "tools/release/release_verify.py",
+        "tools/checks/check_progress.py",
         "tests/test_root_coverage.py",
         "tests/test_templates.py",
         "tests/test_build_catalog.py",
         "tools/build_catalog.py",
         "tools/scripts/build_output.py",
-        "tools/scripts/ci_checks.py",
-        "tools/scripts/profile_matrix.py",
+        "tools/checks/ci_checks.py",
+        "tools/checks/profile_matrix.py",
         "tools/docker/jekyll.version",
+        "tools/docker/release-archive.version",
         "tools/docker/release-checks.yaml",
         "tools/docker/Dockerfile.browser",
     ):
@@ -62,6 +67,8 @@ def main():
     for folder in (".github/workflows", ".gitverse/workflows"):
         if any(Path(folder).glob("*.y*ml")):
             raise ValueError(f"Cloud workflows are not part of local publication: {folder}")
+    if Path("tools/docker/release-archive.version").read_text(encoding="ascii").strip() != "4":
+        raise ValueError("Current release archive format must be 4")
 
 
 if __name__ == "__main__":

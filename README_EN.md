@@ -29,7 +29,11 @@ This catalog contains a neutral base template and profile overlays under `src`. 
 
 ## Create a project
 
-From the catalog root on Windows, Linux, or macOS, run `make -f make/Makefile generate PROFILE=base NAME=Demo DESTINATION=.tmp/demo`. Generation uses Python 3.12 on the host. Containerized tasks require Docker Compose. Override the Python interpreter with `PYTHON`. Generation leaves Git initialization to the project owner.
+From the catalog root on Windows, Linux, or macOS, run `make -f make/Makefile generate PROFILE=base NAME=Demo DESTINATION=builds/demo`. Generation uses Python 3.11 or later on the host. Containerized tasks require Docker Compose. Override the Python interpreter with `PYTHON`. Generation leaves Git initialization to the project owner.
+
+To inspect all 20 profiles plus `net-all` and `python-all`, run `make -f make/Makefile generate-all`. Find the projects in `builds/projects/`. Make and Python are sufficient. This command skips Docker, tests and loading `.env`. Each successful run replaces **all 22 projects**, including local edits. Keep your work outside `builds/projects/`. If generation fails, the previous set stays available.
+
+Before upgrading to 1.1.3, stop active tasks and run `make -f make/Makefile layout-migrate`. The first command that writes results also checks the layout. Earlier results go to `builds/legacy/`, with the entire `builds/.work/` directory moved to `builds/legacy/work/`. If migration stops, resolve the reported conflict and rerun the command. The root `.tmp/` directory is reserved for the assistant and stays in place.
 
 `VERSION` stores the catalog release. The generator records applied profile versions, relevant settings, and the effective path requirements in root `templates.json`. Select a local Git release tag with `CATALOG_VERSION`.
 
@@ -49,6 +53,8 @@ For .NET profiles, `DOTNET_SDK_VERSION` selects a `10.0` SDK for both `global.js
 
 ## VS Code and .NET solution
 
+Open `repo-template.code-workspace` to browse the catalog. Explorer shows the results in `builds/` and hides the temporary `builds/tmp/` directory. Search and file watching exclude `builds/`.
+
 Every generated repository receives a root `{{PRJ_NAME}}.code-workspace` file: it opens the current folder, excludes derived directories from the explorer, search, and watcher, and recommends extensions for the selected profile. Recommendations neither install extensions nor run builds. For .NET profiles, `{{PRJ_NAME}}.slnx` is in the generated repository root; projects remain in `src/` and `tests/`.
 
 `make -f make/Makefile verify`, `make -f make/Makefile tests`, and `make -f make/Makefile build` run tasks for the selected .NET components. For `net-unity`, Unity CLI runs builds and EditMode tests on a host with an activated Editor license. The default Editor is Unity `6000.3.28f1`. Set `UNITY_SERVICE_ACCOUNT_ID` and `UNITY_SERVICE_ACCOUNT_SECRET` for service-account authentication. iOS requires macOS and Xcode.
@@ -59,14 +65,14 @@ Russian documentation is required; English documentation is optional.
 
 Run `make -f make/Makefile verify`, `make -f make/Makefile tests`, and
 `make -f make/Makefile build`. Tests cover manifests, generated layouts, updates,
-and linters. Build creates a local catalog archive and version manifest in `builds/catalog/debug` and a Jekyll site in `builds/site/debug`.
+and linters. Build creates a local catalog archive and version manifest in `builds/catalog/` and a Jekyll site in `builds/site/`.
 The local archive contains the current contents of Git-tracked files. New files are included after `git add`.
 
 For a full local run, save the Unity keys in `.env` at the catalog root and run `make -f make/Makefile tests FULL=1`. Store the publication API tokens in the same file. The command checks all individual profiles, `net-all`, and `python-all`, including Unity CLI tasks on the host. [Full local run](https://simpleunion-space.github.io/repo-templates/development_EN/#full-local-run)
 
 Every generated repository requires `src`, `make`, `tests`, `tools`, and `docs`. `make -f make/Makefile verify` checks the local `templates.json` contract and profile rules using only the generated repository and its verification image. Components have matching `src/` and `tests/` directories. Builds write `builds/<component>/<config>`. .NET API/Web/Worker, Python API/Web/Worker, and MkDocs preview add `tools/docker/compose.yaml`.
 
-The `repo-template` root applies the base contract in catalog mode. Template sources live in `src/*-tmpl`, generators in `tools/generators/`, and `tools/scripts/tests.py` runs the catalog unittests. The extended Docker toolchain, `.yamllint`, hosting configuration, and Jekyll documentation belong to the catalog. A local build creates `builds/catalog/debug` and `builds/site/debug`.
+The `repo-template` root applies the base contract in catalog mode. Template sources live in `src/*-tmpl`, generators in `tools/generators/`, and `tools/scripts/tests.py` runs the catalog unittests. The extended Docker toolchain, `.yamllint`, hosting configuration, and Jekyll documentation belong to the catalog. A local build creates `builds/catalog/` and `builds/site/`.
 See AGENTS_EN.md for agent operating rules.
 
 ## Hosting platforms
@@ -81,8 +87,10 @@ On GitVerse, open the Markdown template and copy it into the description.
 
 On GitHub, select **Feature request** or **Bug report** when opening an issue. Pull requests use the bilingual checklist.
 
-After committing, run `make -f make/Makefile release-prepare` and review the artifacts. Create a SemVer tag `vX.Y.Z` matching `VERSION`, manually push the source and tag to GitHub and GitVerse, then run `make -f make/Makefile release-publish TAG=vX.Y.Z`. The command verifies tags and existing attachments on both platforms before uploading missing TAR.GZ and ZIP archives. `CHECK=1` performs these checks without publishing. Built-in Pages deployment builds the sites from `master:/docs`. [Release publishing and recovery](https://simpleunion-space.github.io/repo-templates/development_EN/#release-publishing)
+After committing, run `make -f make/Makefile release-prepare` and review the artifacts. Create a SemVer tag `vX.Y.Z` matching `VERSION`, manually push the source and tag to GitHub and GitVerse, then run `make -f make/Makefile release-publish TAG=vX.Y.Z`. The command verifies tags and existing attachments on both platforms before uploading missing TAR.GZ and ZIP archives. `CHECK=1` performs these checks without publishing. Built-in Pages deployment builds the sites from `master:/docs`. [Preparing and publishing a release](https://simpleunion-space.github.io/repo-templates/development_EN/#release-publishing)
 
-The shared Make targets are `help`, `verify`, `build`, `tests`, `up`, and `down`. Containerized builds use the profile's build Compose file or `BUILD_COMPOSE_FILE`. Unity CLI runs Unity builds on the host. `CONFIG=Release` selects the Release configuration. `up/down` call Compose and `ENV=local_docker` enables a rebuild on startup. Catalog-only targets are `generate`, `update-plan`, `update-apply`, `update-recover`, `release-prepare`, and `release-publish`.
+Check for `PASS` in `reports/release-prepare.md`. The latest successful bundle in `builds/release/` contains TAR.GZ, ZIP, `summary.md`, `preparation.json` and `checks.json`. Check that the run ID in `preparation.json` matches `checks.json` and `summary.md`. Preparation runs all checks in a clean snapshot under `builds/tmp/`. After a failure, fix the cause and run the same command from the start.
 
-Final reports go to reports/<check>/<run>/report.md. XML, JSON and logs belong in .tmp/. The Ansible profile documents the optional Local VM integration.
+The shared Make targets are `help`, `verify`, `build`, `tests`, `up`, and `down`. Containerized builds use the profile's build Compose file or `BUILD_COMPOSE_FILE`. Unity CLI runs Unity builds on the host. `CONFIG=Release` selects the Release configuration. `up/down` call Compose and `ENV=local_docker` enables a rebuild on startup. Catalog-only targets are `generate`, `generate-all`, `update-plan`, `update-apply`, `update-recover`, `release-prepare`, `release-publish`, and `release-verify`. Use `TAG` to prepare an existing tag. After publication, run `release-verify TAG=vX.Y.Z`.
+
+Catalog commands replace their own summary under `reports/`. Open `verify.md`, `build.md`, `tests.md` or `full.md`. Generated projects keep their per-run reports and scratch files. The Ansible profile documents the optional Local VM integration.

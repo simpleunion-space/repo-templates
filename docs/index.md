@@ -11,10 +11,10 @@ permalink: /
 
 ## Быстрый старт
 
-Запустите команду из корня каталога. Для генерации нужны Make и Python 3.12, для проверок сгенерированного репозитория — Docker Compose.
+Запустите команду из корня каталога. Для генерации нужны Make и Python 3.11 или новее, для проверок сгенерированного репозитория — Docker Compose.
 
 ```shell
-make -f make/Makefile generate PROFILE=base NAME=Demo DESTINATION=.tmp/demo
+make -f make/Makefile generate PROFILE=base NAME=Demo DESTINATION=builds/demo
 ```
 
 ## Частые задачи

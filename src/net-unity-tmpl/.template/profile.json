@@ -43,6 +43,11 @@
   ],
   "pathRequirements": [
     {
+      "path": "tools/scripts/build_inputs.py",
+      "kind": "file",
+      "status": "required"
+    },
+    {
       "path": "src/{{PRJ_NAME}}",
       "kind": "directory",
       "status": "required"

@@ -33,7 +33,7 @@ def main():
     parser.add_argument("--offline-nuget", action="store_true", help="use project .tmp/nuget cache")
     args = parser.parse_args()
     project = Path(args.project).resolve(strict=True)
-    if not project.is_relative_to((ROOT / ".tmp").resolve()):
+    if not project.is_relative_to((ROOT / "builds/tmp/tests").resolve()):
         raise ValueError("fixture must be inside this staging directory's .tmp")
     generation = json.loads((project / "templates.json").read_text(encoding="utf-8"))["generation"]
     if generation["mode"] == "profiles" and "net-cliapp" in generation["profiles"]:
@@ -50,7 +50,7 @@ def main():
     smoke = project / "tools/coverage/cli_smoke.py"
     program_original = program.read_bytes()
     smoke_original = smoke.read_bytes()
-    scratch = ROOT / ".tmp" / "cli-smoke-e2e"
+    scratch = ROOT / "builds/tmp/tests" / "cli-smoke-e2e"
     scratch.mkdir(parents=True, exist_ok=True)
     logs = Path(tempfile.mkdtemp(prefix="run-", dir=scratch))
     env = dict(os.environ, COMPOSE_PROJECT_NAME=args.compose_project)

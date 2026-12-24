@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 from tempfile import mkdtemp
 
+from run_unit_tests import run_project_tests
+
 
 def main():
     scratch = Path(".tmp")
@@ -14,20 +16,6 @@ def main():
     report = str(run_dir / "coverage.json")
     env = {**os.environ, "COVERAGE_FILE": str(run_dir / ".coverage")}
     commands = [
-        [
-            "-m",
-            "coverage",
-            "run",
-            "--branch",
-            "--include=*/tools/scripts/check-roadmap.py",
-            "-m",
-            "unittest",
-            "discover",
-            "-s",
-            "tests",
-            "-p",
-            "test_*.py",
-        ],
         ["-m", "coverage", "report", "-m"],
         ["-m", "coverage", "json", "-o", report],
         ["tools/scripts/check_coverage.py", report],
@@ -35,7 +23,7 @@ def main():
     ]
     print(f"Roadmap test evidence: {run_dir}", flush=True)
     with (run_dir / "check.log").open("w", encoding="utf-8") as log:
-        for command in commands:
+        def execute(command):
             log.write("+ " + " ".join(command) + "\n")
             result = subprocess.run(
                 [sys.executable, *command], env=env, check=False,
@@ -45,6 +33,21 @@ def main():
             print(result.stdout, end="", flush=True)
             log.write(result.stdout)
             log.flush()
+            return result
+
+        def measured(args):
+            return execute([
+                "-m", "coverage", "run", "--append", "--branch",
+                "--include=*/tools/scripts/check-roadmap.py", *args,
+            ])
+
+        try:
+            if not run_project_tests(invoke=measured):
+                raise SystemExit("Roadmap requires tests under tests/.")
+        except subprocess.CalledProcessError as error:
+            return error.returncode
+        for command in commands:
+            result = execute(command)
             if result.returncode:
                 return result.returncode
     return 0

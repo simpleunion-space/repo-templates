@@ -7,8 +7,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from tools.scripts.run_compose import command_timeout, run_command
+from tools.scripts.run_compose import command_timeout, process_tree, run_command, task_environment
 
 ROOT = Path(__file__).resolve().parents[1]
 GENERATOR = ROOT / "tools/generators/generate_repository.py"
@@ -34,14 +35,16 @@ if args[-2:] == ["config", "--environment"]:
     print(os.environ.get("FAKE_DOCKER_COMPOSE_ENV", ""))
 if args[-4:] == ["ps", "--all", "--format", "json"]:
     print(os.environ.get("FAKE_DOCKER_PS", "[]"))
-if args[-3:-1] == ["run", "--rm"] and args[-1] == os.environ.get("FAKE_DOCKER_FAILURE"):
+if "run" in args and "--rm" in args and args[-1] == os.environ.get("FAKE_DOCKER_FAILURE"):
     sys.exit(int(os.environ.get("FAKE_DOCKER_EXIT", "17")))
 """
 
 
 class PortableMakeTests(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=ROOT / ".tmp")))
+        self.root = Path(
+            self.enterContext(tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests"))
+        )
         self.log = self.root / "docker.jsonl"
 
     def project(self, profile, name="project"):
@@ -90,7 +93,31 @@ class PortableMakeTests(unittest.TestCase):
     def calls(self):
         calls = [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
         self.log.unlink()
+        for call in calls:
+            args = call["args"]
+            if "run" in args and "--rm" in args:
+                position = args.index("--name")
+                self.assertRegex(args[position + 1], r"^template-task-[a-f0-9]{32}$")
+                del args[position : position + 2]
         return calls
+
+    def test_cancelled_task_removes_only_its_own_container(self):
+        module = sys.modules[command_timeout.__module__]
+        for failure in (KeyboardInterrupt(), subprocess.TimeoutExpired("compose", 3)):
+            with (
+                self.subTest(failure=failure),
+                patch.object(module, "run_command", side_effect=[failure, None]) as run,
+                self.assertRaises(type(failure)),
+            ):
+                module.execute_tasks(
+                    ["docker", "compose"], {"tests": ([], [], [])}, {}, offline=False
+                )
+            launch, cleanup = run.call_args_list
+            args = launch.args[0]
+            name = args[args.index("--name") + 1]
+            self.assertRegex(name, r"^template-task-[0-9a-f]{32}$")
+            self.assertEqual(["docker", "container", "rm", "--force", name], cleanup.args[0])
+            self.assertEqual(30, cleanup.kwargs["timeout"])
 
     def test_command_timeout_is_positive_and_stops_a_child_process(self):
         self.assertEqual(3600, command_timeout({}))
@@ -111,6 +138,24 @@ class PortableMakeTests(unittest.TestCase):
                 stderr=subprocess.PIPE,
             )
 
+    def test_command_owns_descendants_after_its_leader_exits(self):
+        marker = self.root / "survived"
+        child = (
+            f"import time; from pathlib import Path; time.sleep(3); Path({str(marker)!r}).touch()"
+        )
+        leader = f"import subprocess,sys; subprocess.Popen([sys.executable,'-c',{child!r}])"
+        with process_tree(
+            [sys.executable, "-c", leader], stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        ) as (process, stop):
+            self.assertEqual(0, process.wait(timeout=10))
+            with self.assertRaises(subprocess.TimeoutExpired):
+                process.communicate(timeout=0.1)
+            stop()
+            # The descendant holds the pipe until it exits. EOF without the
+            # marker proves that cancellation killed it after the leader exited.
+            process.communicate(timeout=2)
+        self.assertFalse(marker.exists())
+
     def test_profiles_inherit_make_and_environments_use_compose(self):
         for profile in ("net-tmpl", "python-tmpl", "mkdocs-site-tmpl"):
             with self.subTest(profile=profile):
@@ -128,7 +173,7 @@ class PortableMakeTests(unittest.TestCase):
         for name in (
             "make/common.mk",
             "tools/scripts/build_output.py",
-            "tools/scripts/run_compose.py",
+            "tools/scripts/build_inputs.py",
             "tools/scripts/template_receipt.py",
             "tools/scripts/verify_template.py",
         ):
@@ -136,6 +181,36 @@ class PortableMakeTests(unittest.TestCase):
                 self.assertEqual(
                     (ROOT / name).read_bytes(), (ROOT / "src/base-tmpl" / name).read_bytes()
                 )
+
+    def test_tasks_hide_root_dotenv_without_creating_a_file_or_reading_values(self):
+        project = self.root
+        environment = {
+            "COMPOSE_DISABLE_ENV_FILE": "0",
+            "COMPOSE_ENV_FILES": ".env",
+            "TEMPLATE_DOTENV_MASK": "wrong",
+            "UNITY_ENV_FILE": "shared/.env",
+            "UNITY_SERVICE_ACCOUNT_ID": "fixture",
+            "UNITY_SERVICE_ACCOUNT_SECRET": "fixture",
+            "GITHUB_API_TOKEN": "fixture",
+            "GITVERSE_API_TOKEN": "fixture",
+            "CONFIG": "Debug",
+        }
+        source = project / ".env"
+        (project / ".env.example").write_text("PUBLIC=fixture\n", encoding="utf-8")
+        masked = task_environment(project, environment)
+        self.assertEqual(".dockerignore", masked["TEMPLATE_DOTENV_MASK"])
+        self.assertFalse(source.exists())
+        source.write_bytes(b"COMPOSE_DISABLE_ENV_FILE=0\n\xff")
+        masked = task_environment(project, environment)
+        self.assertEqual(
+            {"COMPOSE_DISABLE_ENV_FILE": "1", "TEMPLATE_DOTENV_MASK": ".env", "CONFIG": "Debug"},
+            masked,
+        )
+        self.assertEqual("fixture", environment["UNITY_SERVICE_ACCOUNT_SECRET"])
+        source.unlink()
+        source.mkdir()
+        with self.assertRaisesRegex(ValueError, "root .env"):
+            task_environment(project, environment)
 
     def test_verify_runs_baseline_first_and_only_independent_services(self):
         project = self.project("base")
@@ -396,6 +471,49 @@ class PortableMakeTests(unittest.TestCase):
                     result.stdout,
                 )
 
+    def test_unittest_rejects_incomplete_modules_even_when_another_module_passes(self):
+        fixtures = {
+            "empty": "# no tests collected\n",
+            "skipped": (
+                "import unittest\nclass Check(unittest.TestCase):\n"
+                "    @unittest.skip('fixture')\n    def test_skip(self): self.fail()\n"
+            ),
+            "expected_failure": (
+                "import unittest\nclass Check(unittest.TestCase):\n"
+                "    @unittest.expectedFailure\n    def test_failure(self): self.fail()\n"
+            ),
+        }
+        for profile in ("base", "ansible", "salt", "mkdocs-site"):
+            project = self.project(profile, name=profile)
+            if profile == "mkdocs-site":
+                (project / "tests/test_site.py").unlink()
+            (project / "tests/test_a_pass.py").write_text(
+                "import unittest\nclass Check(unittest.TestCase):\n"
+                "    def test_pass(self): self.assertTrue(True)\n",
+                encoding="utf-8",
+            )
+            bad = project / "tests/test_z_incomplete.py"
+            for kind, source in fixtures.items():
+                with self.subTest(profile=profile, kind=kind):
+                    bad.write_text(source, encoding="utf-8")
+                    result = subprocess.run(
+                        [
+                            sys.executable,
+                            "-B",
+                            "-c",
+                            (
+                                "import sys; sys.path.insert(0,'tools/scripts'); "
+                                "from run_unit_tests import run_project_tests; run_project_tests()"
+                            ),
+                        ],
+                        cwd=project,
+                        check=False,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertIn(bad.name, result.stderr)
+
     def test_iac_placeholders_can_be_replaced_and_ansible_requires_docs(self):
         for profile, folders in (
             ("ansible", ("src/playbooks", "src/roles", "src/inventories", "tests")),
@@ -452,6 +570,25 @@ class PortableMakeTests(unittest.TestCase):
             unsupported = self.make(project, "tests", "LOCAL_VM=1", env=env)
             self.assertNotEqual(0, unsupported.returncode)
             self.assertFalse(self.log.exists())
+
+    def test_fresh_build_uses_pull_and_no_cache_except_for_offline_verify(self):
+        project = self.project("base")
+        env = self.docker()
+        result = self.make(project, "verify", "TEMPLATE_FRESH_BUILD=1", env=env)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        calls = self.calls()
+        self.assertIn(
+            ["compose", "-f", "tools/docker/verify.yaml", "build", "--pull", "--no-cache"],
+            [call["args"] for call in calls],
+        )
+        offline = self.make(project, "verify", "VERIFY_BUILD=0", "TEMPLATE_FRESH_BUILD=1", env=env)
+        self.assertEqual(0, offline.returncode, offline.stdout + offline.stderr)
+        calls = self.calls()
+        self.assertFalse(any("build" in call["args"] for call in calls))
+        self.assertTrue(any("run" in call["args"] and "never" in call["args"] for call in calls))
+        invalid = self.make(project, "verify", "TEMPLATE_FRESH_BUILD=yes", env=env)
+        self.assertNotEqual(0, invalid.returncode)
+        self.assertIn("TEMPLATE_FRESH_BUILD must be 0 or 1", invalid.stderr)
 
     def test_empty_and_invalid_compose_configs_fail(self):
         project = self.project("base")

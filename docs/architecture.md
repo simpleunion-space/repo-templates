@@ -53,14 +53,16 @@ repo-template/
 ├── tests/  # регрессии генерации, обновления, сборки и профилей
 ├── tools/{generators/,build_catalog.py}  # генерация, обновление и snapshot
 ├── tools/docker/{Dockerfile*,verify.yaml,build.yaml,tests.yaml,compose.yaml,release-checks.yaml}  # контейнеры и задачи каталога
-└── tools/scripts/  # контейнеры, проверки, сборка, тесты и релиз
+├── tools/checks/  # покрытие, полный прогон профилей, отчёты этапов и проверки выпуска
+├── tools/release/  # подготовка и публикация выпуска, проверка архивов и сайтов
+└── tools/scripts/  # задачи Compose, сборка, проверка, тесты и общие модули
 ```
 
 `base-tmpl/.template/template.json` описывает общий контракт. У остальных профилей `.template/profile.json` задаёт родителя, требования и исключения, `overlay/` поставляет файлы проекта, а `fragments/` сливаются с базовыми файлами и Compose. `templates.json` создаётся генератором в корне проекта.
 
-`build` создаёт `builds/<component>/<config>/` при успешной сборке (в каталоге компоненты `catalog` и `site`). `verify`, `build` и `tests` пишут отчёты в `reports/<check>/<run>/report.md`. Updater сохраняет план в `.tmp/template-update/` и Markdown в `reports/template-update/` обновляемого проекта. Тесты и профильные инструменты используют `.tmp/` для временных данных, coverage и журналов.
+В каталоге `builds/catalog/` и `builds/site/` содержат последнюю успешную сборку. В `builds/projects/` находятся 22 примера, в `reports/<команда>.md` — результат последней попытки каждой команды. Временные файлы каталога размещаются в `builds/tmp/`, журналы — в `reports/logs/`. Созданные проекты сохраняют `builds/<компонент>/<конфигурация>/`, `reports/<проверка>/<прогон>/report.md` и `.tmp/`. Updater размещает планы и отчёты внутри обновляемого проекта.
 
-`release-prepare` сохраняет проверенные TAR.GZ, ZIP и статический сайт для локального просмотра в `builds/publication/release/v<SemVer>/`. С параметром `TAG` команда дополняет ранее проверенный выпуск ZIP-архивом. `release-publish` сверяет оба архива с локальным и удалёнными тегами через Git HTTPS и публикует их через REST API. GitHub и GitVerse собирают Pages из `master:/docs`. Обе команды пишут отчёты в `reports/publication/<run>/report.md` и используют `.tmp/publication/` для рабочих копий. Эталонные архивы сохраняются в `builds/publication/reviewed/`. `CHECK=1` проверяет обе площадки перед публикацией.
+`release-prepare` хранит в `builds/release/` последний успешный выпуск из двух архивов TAR.GZ и ZIP, сводки `summary.md` и подтверждений `preparation.json` и `checks.json`. Параметр `TAG` выбирает существующий тег. Каждая новая подготовка начинается с чистой копии в `builds/tmp/`. `release-publish` сверяет оба архива с локальным и удалёнными тегами по HTTPS и загружает отсутствующие вложения через REST API. `CHECK=1` проверяет обе площадки перед публикацией. GitHub и GitVerse собирают Pages из `master:/docs`. `release-verify` проверяет опубликованные архивы и сверяет сайты с временной сборкой Jekyll из тега.
 
 Для каждого профиля показаны пути относительно корня сгенерированного проекта. Профили наследуют дерево родителя. В каждой ветке указаны добавленные или заменённые файлы. Исключения приведены после дерева. `<name>` — имя проекта, `<package>` — его Python slug с подчёркиваниями. В именованном режиме пути используют имена компонентов.
 
@@ -75,7 +77,7 @@ repo-template/
 ├── make/{Makefile,common.mk}  # публичные цели и их реализация
 ├── {src,tests}/.gitkeep  # пустые каталоги до появления исходников и тестов
 ├── tools/docker/{Dockerfile,verify.yaml,tests.yaml}  # образ и задачи базовых проверок
-├── tools/scripts/{verify_template,template_receipt,template_paths,verify,tests,run_unit_tests,run_compose,build_output}.py  # контракт, задачи и публикация сборок
+├── tools/scripts/{verify_template,template_receipt,template_paths,verify,tests,run_unit_tests,run_compose,build_output,build_inputs}.py  # контракт, задачи, входы и публикация сборок
 └── tools/coverage/gate.py  # пороги покрытия Cobertura
 ```
 
@@ -86,6 +88,7 @@ net ← base
 ├── <name>.slnx, global.json, Directory.Build.props, Directory.Packages.props  # solution, SDK и общие настройки NuGet
 ├── .gitignore, .dockerignore, <name>.code-workspace, docs/{profile*,make-contract*,coverage}.md  # среда .NET и профильная документация
 ├── tools/docker/{Dockerfile.sdk,verify.yaml,build.yaml,tests.yaml}  # SDK и задачи проверки, сборки и тестов
+├── tools/scripts/dotnet_names.json  # правила имён C# для генерации и автономной проверки
 ├── tools/scripts/{verify,build,tests}.py  # задачи .NET
 └── tools/coverage/{policy.json,gate.py,run.py,merge.py,cli_smoke.py,cli_target.py}  # политика и сбор покрытия unit- и smoke-тестов
 ```
@@ -176,7 +179,7 @@ python ← base
 ├── pyproject.toml, .gitignore, .dockerignore, <name>.code-workspace  # настройки Ruff, pytest и IDE
 ├── docs/{profiles/python*,make-contract*,coverage}.md  # профиль, команды и покрытие
 ├── tools/docker/{Dockerfile,verify.yaml,build.yaml,tests.yaml}  # образ и задачи Python
-├── tools/scripts/{verify,build,tests,install_runtime}.py  # проверка, сборка пакетов, тесты и установка
+├── tools/scripts/{verify,build,tests,install_runtime,package_metadata}.py  # проверка метаданных, сборка, тесты и установка пакетов
 └── tools/coverage/{.coveragerc,policy.json,gate.py,run.py,pytest_plugin.py}  # параметры и проверка покрытия pytest
 ```
 

@@ -8,7 +8,7 @@ lang: ru
 Используйте `make -f make/Makefile generate` с `COMPONENTS`, `NAME`, `DESTINATION` и при необходимости `CATALOG_VERSION`. Укажите список `профиль=имя` через запятую и новый каталог назначения.
 
 ```text
-make -f make/Makefile generate NAME=Demo COMPONENTS=net-apiapp=PublicApi,net-apiapp=InternalApi,net-workerapp=Jobs DESTINATION=.tmp/demo
+make -f make/Makefile generate NAME=Demo COMPONENTS=net-apiapp=PublicApi,net-apiapp=InternalApi,net-workerapp=Jobs DESTINATION=builds/demo
 ```
 
 Компоненты выбираются внутри одной ветки .NET или Python. Имена уникальны без учёта регистра. Для .NET зарезервированы имена `bin`, `obj`, ключевые слова C# и Visual Basic, а также конфликтующие имена типов (`Console`, `System`, `Program`, `Task`, `Path`). Для Python зарезервировано `dist`. Имена устройств Windows запрещены во всех ветках. При выборе нескольких библиотек приложения получают ссылку на первую библиотеку соответствующего профиля по порядку `COMPONENTS`. Остальные библиотеки генерируются отдельно. Дополнительные API и Web по умолчанию не публикуют порты.

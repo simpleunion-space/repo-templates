@@ -13,7 +13,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "src/net-tmpl/overlay/tools/coverage"
-SCRATCH = ROOT / ".tmp" / "cli-smoke-tests"
+SCRATCH = ROOT / "builds/tmp/tests" / "cli-smoke-tests"
 sys.path.insert(0, str(TOOLS))
 spec = importlib.util.spec_from_file_location("net_coverage_runner", TOOLS / "run.py")
 runner = importlib.util.module_from_spec(spec)

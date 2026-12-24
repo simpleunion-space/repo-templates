@@ -4,14 +4,13 @@ import json
 import os
 import posixpath
 import re
-import shutil
-import stat
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
-from template_paths import checked_path, is_link, portable_path
-
+from build_inputs import copy_inputs
+from template_paths import checked_path, local_path, portable_path
+from template_receipt import version as package_version
 
 EDITOR_VERSION = re.compile(
     r"(?m)^m_EditorVersion:[ \t]*([0-9]{4}\.[0-9]+\.[0-9]+[abfp][0-9]+)[ \t]*$"
@@ -57,7 +56,9 @@ def verify_local_package(source, name, reference):
         raise ValueError(f"Unity package {name} needs a relative file: path inside the project.")
     try:
         path = portable_path(posixpath.normpath(f"Packages/{raw}"))
-        if path.parts[0].casefold() in ROOT_CACHES:
+        if path.parts[0].casefold() in ROOT_CACHES or local_path(
+            PurePosixPath("src") / source.name / path
+        ):
             raise ValueError("the package is in a cache excluded from staging")
         target = checked_path(source, path.parts)
         if not (target.is_dir() or target.is_file()):
@@ -79,6 +80,11 @@ def verify_project(project, *, expected_version=None):
     for name, reference in dependencies.items():
         if reference.startswith("file:"):
             verify_local_package(source, name, reference)
+        else:
+            try:
+                package_version(reference)
+            except ValueError as error:
+                raise ValueError(f"Unity package {name} requires SemVer or a local file: path.") from error
     version = checked_path(source, ("ProjectSettings", "ProjectVersion.txt"))
     versions = EDITOR_VERSION.findall(version.read_text(encoding="utf-8-sig"))
     if len(versions) != 1:
@@ -86,27 +92,6 @@ def verify_project(project, *, expected_version=None):
     if expected_version is not None and versions[0] != expected_version:
         raise ValueError(f"Unity Editor version in {version} differs from templates.json.")
     return project_settings(project)
-
-
-def copy_project_directory(source, destination, *, project_root=False):
-    if is_link(source.lstat()):
-        raise ValueError(f"Link or reparse point in Unity project: {source}")
-    destination.mkdir()
-    for child in source.iterdir():
-        if project_root and child.name.casefold() in ROOT_CACHES:
-            continue
-        info = child.lstat()
-        if is_link(info):
-            raise ValueError(f"Link or reparse point in Unity project: {child}")
-        target = destination / child.name
-        if stat.S_ISDIR(info.st_mode):
-            copy_project_directory(child, target)
-        elif stat.S_ISREG(info.st_mode):
-            shutil.copy2(child, target, follow_symlinks=False)
-            if is_link(target.lstat()):
-                raise ValueError(f"Link or reparse point in Unity project: {child}")
-        else:
-            raise ValueError(f"Unsupported Unity project file: {child}")
 
 
 @contextmanager
@@ -124,5 +109,12 @@ def staged_project(source):
             scratch_root = "\\\\?\\" + scratch_root
     with TemporaryDirectory(prefix="unity-", dir=scratch_root) as scratch:
         copy = workspace / Path(scratch).name / "project"
-        copy_project_directory(source, copy, project_root=True)
+
+        def excluded(path):
+            return path.parts[0].casefold() in ROOT_CACHES or (
+                path.suffix.casefold() == ".meta"
+                and local_path(PurePosixPath("src") / source.name / path.with_suffix(""))
+            )
+
+        copy_inputs(source, copy, exclude=excluded)
         yield copy

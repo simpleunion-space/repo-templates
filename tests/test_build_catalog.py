@@ -1,3 +1,4 @@
+import errno
 import io
 import json
 import os
@@ -27,6 +28,7 @@ from tools.build_catalog import (
     build_catalog_assets,
 )
 from tools.scripts import build as catalog_build
+from tools.scripts import build_output
 from tools.scripts.build_output import staged_build, staged_outputs
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,8 +49,189 @@ class PageLinks(HTMLParser):
 
 
 class CatalogBuildTests(unittest.TestCase):
+    @staticmethod
+    def interrupted_publication(root, *, has_previous=True):
+        work = root / ".catalog.build"
+        outputs = {key: root / key for key in ("catalog", "site")}
+        (work / "previous").mkdir(parents=True)
+        for key, destination in outputs.items():
+            if has_previous:
+                destination.mkdir()
+                (destination / "contents").write_bytes(b"old")
+            staged = work / "next" / key
+            staged.mkdir(parents=True)
+            (staged / "contents").write_bytes(b"new")
+        entries = build_output.journal_state(work, outputs)
+        (work / "pending").write_text(json.dumps(entries), encoding="utf-8")
+        for key, destination in outputs.items():
+            if has_previous:
+                destination.rename(work / "previous" / key)
+            (work / "next" / key).rename(destination)
+        return work, outputs
+
+    def test_build_recovery_preserves_both_sets_on_foreign_changes(self):
+        for place in ("catalog", ".catalog.build/previous/catalog"):
+            for change in ("directory", "file", "edit", "extra"):
+                with (
+                    self.subTest(place=place, change=change),
+                    tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary,
+                ):
+                    root = Path(temporary).resolve()
+                    work, outputs = self.interrupted_publication(root)
+                    folder = root / place
+                    file = folder / "contents"
+                    if change == "directory":
+                        folder.rename(root / "moved")
+                        folder.mkdir()
+                        file.write_bytes((root / "moved/contents").read_bytes())
+                    elif change == "file":
+                        file.rename(root / "moved")
+                        file.write_bytes((root / "moved").read_bytes())
+                    elif change == "edit":
+                        file.write_bytes(b"independent changes")
+                    else:
+                        (folder / "other").mkdir()
+                    expected = build_output.output_tree(root)
+                    with self.assertRaisesRegex(ValueError, "changed independently"):
+                        build_output.recover_outputs(work, outputs)
+                    self.assertEqual(expected, build_output.output_tree(root))
+                    self.assertTrue((work / "pending").is_file())
+
+    def test_build_recovery_resumes_after_both_rollback_moves(self):
+        for point in (1, 2):
+            with (
+                self.subTest(interruption=point),
+                tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary,
+            ):
+                root = Path(temporary).resolve()
+                work, outputs = self.interrupted_publication(root)
+                move = build_output.move_output
+                calls = 0
+
+                def stop_after_move(source, target, move=move, point=point):
+                    nonlocal calls
+                    move(source, target)
+                    calls += 1
+                    if calls == point:
+                        raise KeyboardInterrupt
+
+                with (
+                    patch.object(build_output, "move_output", side_effect=stop_after_move),
+                    self.assertRaises(KeyboardInterrupt),
+                ):
+                    build_output.recover_outputs(work, outputs)
+                self.assertTrue((work / "pending").is_file())
+                build_output.recover_outputs(work, outputs)
+                build_output.recover_outputs(work, outputs)
+                for destination in outputs.values():
+                    self.assertEqual(b"old", (destination / "contents").read_bytes())
+                build_output.discard_staging(work, outputs)
+                self.assertFalse(work.exists())
+
+    def test_build_cleanup_rejects_foreign_entries_in_each_phase(self):
+        for phase in ("pending", "installed", "recovered"):
+            for entry in ("previous/extra", "next/extra", "unrelated.txt"):
+                with (
+                    self.subTest(phase=phase, entry=entry),
+                    tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary,
+                ):
+                    root = Path(temporary).resolve()
+                    work, outputs = self.interrupted_publication(root)
+                    if phase == "recovered":
+                        build_output.recover_outputs(work, outputs)
+                    elif phase == "installed":
+                        (work / "pending").rename(work / "installed")
+                    if entry.endswith("extra"):
+                        (work / entry).mkdir()
+                    else:
+                        (work / entry).write_bytes(b"local content")
+                    before = build_output.output_tree(root)
+                    with self.assertRaisesRegex(ValueError, "Unexpected build"):
+                        build_output.recover_outputs(work, outputs)
+                        build_output.discard_staging(work, outputs)
+                    self.assertEqual(before, build_output.output_tree(root))
+
+    def test_build_preserves_a_change_between_recovery_and_cleanup(self):
+        for phase in ("installed", "recovered"):
+            with (
+                self.subTest(phase=phase),
+                tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary,
+            ):
+                root = Path(temporary).resolve()
+                work, outputs = self.interrupted_publication(root)
+                if phase == "installed":
+                    (work / "pending").rename(work / "installed")
+                    folder = work / "previous"
+                else:
+                    build_output.recover_outputs(work, outputs)
+                    folder = work / "next"
+                (folder / "catalog/contents").write_bytes(b"local content")
+                before = build_output.output_tree(root)
+                with self.assertRaisesRegex(ValueError, "changed independently"):
+                    build_output.discard_staging(work, outputs)
+                self.assertEqual(before, build_output.output_tree(root))
+
+    def test_build_rejects_a_foreign_installation_without_previous_output(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
+            root = Path(temporary).resolve()
+            work, outputs = self.interrupted_publication(root, has_previous=False)
+            outputs["catalog"].rename(root / "aside")
+            outputs["catalog"].mkdir()
+            (outputs["catalog"] / "contents").write_bytes(b"new")
+            before = build_output.output_tree(root)
+            with self.assertRaisesRegex(ValueError, "changed independently"):
+                build_output.recover_outputs(work, outputs)
+            self.assertEqual(before, build_output.output_tree(root))
+
+    def test_build_retries_transient_directory_rename(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
+            root = Path(temporary).resolve()
+            source, destination = root / "source", root / "destination"
+            source.mkdir()
+            (source / "data").write_bytes(b"fixture")
+            failure = PermissionError(errno.EBUSY, "fixture sharing violation")
+            if os.name == "nt":
+                failure.winerror = 5
+            calls = 0
+            rename = Path.rename
+
+            def transient(path, target):
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    raise failure
+                return rename(path, target)
+
+            with patch.object(Path, "rename", transient), patch.object(build_output.time, "sleep"):
+                build_output.move_output(source, destination)
+            self.assertEqual(2, calls)
+            self.assertEqual(b"fixture", (destination / "data").read_bytes())
+
+    def test_source_markdown_relative_links_exist(self):
+        documents = [*ROOT.glob("*.md"), *(ROOT / "docs").rglob("*.md")]
+        for document in documents:
+            fence = None
+            for number, line in enumerate(document.read_text(encoding="utf-8").splitlines(), 1):
+                marker = re.match(r"^\s*(`{3,}|~{3,})", line)
+                if marker:
+                    if fence is None:
+                        fence = marker[1][0]
+                    elif marker[1][0] == fence:
+                        fence = None
+                    continue
+                if fence:
+                    continue
+                for match in re.finditer(r"\[[^\]]+\]\((?:<([^>]+)>|([^\s)]+))", line):
+                    link = urlsplit(match[1] or match[2])
+                    if link.scheme or link.netloc or not link.path or link.path.startswith("/"):
+                        continue
+                    with self.subTest(
+                        document=document.relative_to(ROOT), line=number, link=link.path
+                    ):
+                        self.assertTrue((document.parent / unquote(link.path)).exists())
+
     def setUp(self):
-        (ROOT / ".tmp").mkdir(exist_ok=True)
+        (ROOT / "builds/tmp/tests").mkdir(parents=True, exist_ok=True)
 
     def track(self, root, *paths):
         subprocess.run(["git", "init", "--quiet", root], check=True)
@@ -60,7 +243,7 @@ class CatalogBuildTests(unittest.TestCase):
     def test_local_catalog_assets_are_deterministic_and_describe_all_profiles(
         self,
     ) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             temporary_root = Path(temporary)
             source = temporary_root / "catalog"
             source.mkdir()
@@ -111,7 +294,7 @@ class CatalogBuildTests(unittest.TestCase):
     def test_builder_selects_tracked_files_and_reads_working_tree_changes(
         self,
     ) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             temporary_root = Path(temporary)
             catalog = temporary_root / "catalog"
             template = catalog / "src" / "alpha-tmpl"
@@ -139,7 +322,7 @@ class CatalogBuildTests(unittest.TestCase):
                 temporary_root / "before",
                 profiles=("alpha",),
             )
-            template.joinpath("marker.txt").write_text("two\n", encoding="utf-8")
+            template.joinpath("marker.txt").write_text("two\n", encoding="utf-8", newline="\n")
             self.track(catalog, added.name)
             after = build_catalog_assets(
                 catalog,
@@ -166,7 +349,7 @@ class CatalogBuildTests(unittest.TestCase):
                 )
 
     def test_tracked_inputs_reject_unsafe_paths_and_links(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             root = Path(temporary)
             (root / "VERSION").write_text("1.0.0\n", encoding="utf-8")
             for name in ("nested/CON.txt", "../outside"):
@@ -214,9 +397,24 @@ class CatalogBuildTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "Duplicate snapshot path"):
             catalog_builder.selection_paths(["Guide.md", "guide.md"])
+        with self.assertRaisesRegex(ValueError, "Case-insensitive snapshot path collision"):
+            catalog_builder.selection_paths(["docs/Guide/a.md", "docs/guide/b.md"])
+
+    def test_snapshot_rejects_hardlinked_inputs(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
+            root = Path(temporary)
+            (root / "VERSION").write_text("1.0.0\n", encoding="utf-8")
+            try:
+                os.link(root / "VERSION", root / "alias.txt")
+            except OSError:
+                self.skipTest("This filesystem cannot create a test hardlink")
+            with self.assertRaisesRegex(ValueError, "Unsafe snapshot input"):
+                catalog_builder.read_input(root, "alias.txt")
+            with self.assertRaisesRegex(ValueError, "Unsafe snapshot input"):
+                catalog_builder.catalog_paths(root, indexed_paths=["VERSION", "alias.txt"])
 
     def test_make_build_selects_files_from_a_linked_worktree_on_the_host(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             root = Path(temporary).resolve()
             origin = root / "origin"
             origin.mkdir()
@@ -280,8 +478,27 @@ class CatalogBuildTests(unittest.TestCase):
             self.assertEqual(1, len(selection))
             self.assertFalse(selection[0].exists())
 
+    def test_host_input_failure_replaces_previous_build_status(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as tmp:
+            root = Path(tmp)
+            reports = root / "reports"
+            reports.mkdir()
+            (reports / "build.md").write_text("Status: **PASS**", encoding="utf-8")
+            (reports / "tests.md").write_bytes(b"keep")
+            with (
+                patch.object(
+                    catalog_builder, "catalog_paths", side_effect=ValueError("Git unavailable")
+                ),
+                self.assertRaisesRegex(ValueError, "Git unavailable"),
+            ):
+                catalog_build.build_from_make(root)
+            latest = (reports / "build.md").read_text(encoding="utf-8")
+            self.assertIn("Status: **FAIL**", latest)
+            self.assertIn("Git unavailable", latest)
+            self.assertEqual(b"keep", (reports / "tests.md").read_bytes())
+
     def test_snapshot_manifest_uses_the_archived_version(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             root = Path(temporary)
             (root / "VERSION").write_bytes(b"1.0.0\n")
             self.track(root, "VERSION")
@@ -303,7 +520,7 @@ class CatalogBuildTests(unittest.TestCase):
             self.assertEqual(version, manifest["version"])
 
     def test_invalid_snapshot_version_preserves_previous_assets(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             root = Path(temporary)
             source = root / "VERSION"
             source.write_bytes(b"1.0.0\n")
@@ -316,7 +533,7 @@ class CatalogBuildTests(unittest.TestCase):
             self.assertEqual(expected, (assets.archive.read_bytes(), assets.manifest.read_bytes()))
 
     def test_build_cleanup_failure_retains_the_original_result(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             root = Path(temporary).resolve()
             destination = root / "artifact"
             destination.mkdir()
@@ -343,14 +560,16 @@ class CatalogBuildTests(unittest.TestCase):
             self.assertEqual(b"new", (destination / "contents").read_bytes())
 
     def test_build_rollback_restores_both_previous_artifacts(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             output = Path(temporary).resolve()
             destinations = catalog_build.build_destinations(output, "Release")
             for component, destination in destinations.items():
                 destination.mkdir()
                 (destination / "contents").write_text(f"old {component}", encoding="utf-8")
             rename = Path.rename
-            work = output / ".catalog-release.build"
+            work = output / "tmp/catalog"
+
+            work.parent.mkdir(exist_ok=True)
 
             def interrupt_after_move(path, target):
                 result = rename(path, target)
@@ -398,7 +617,7 @@ with staged_outputs(root / '.catalog.build', {'catalog': root / 'catalog', 'site
         for point in range(1, 5):
             with (
                 self.subTest(point=point),
-                tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary,
+                tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary,
             ):
                 output = Path(temporary).resolve()
                 destinations = {component: output / component for component in ("catalog", "site")}
@@ -424,7 +643,7 @@ with staged_outputs(root / '.catalog.build', {'catalog': root / 'catalog', 'site
                     self.assertEqual(["rebuilt"], [p.name for p in destination.iterdir()])
 
     def test_profile_build_serializes_same_output_and_preserves_previous(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             output = Path(temporary).resolve() / "release"
             output.mkdir()
             (output / "old").touch()
@@ -438,7 +657,7 @@ with staged_outputs(root / '.catalog.build', {'catalog': root / 'catalog', 'site
             self.assertEqual(["old"], [p.name for p in output.iterdir()])
 
     def test_build_rejects_a_symlinked_component_parent(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             root = Path(temporary)
             (root / "safe").mkdir()
             try:
@@ -468,7 +687,7 @@ with staged_outputs(root / '.catalog.build', {'catalog': root / 'catalog', 'site
                     self.assertTrue((document.parent / unquote(url.path)).exists())
 
     def test_jekyll_builds_the_bilingual_pages_site(self) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             for baseurl in ("", "/repo-templates"):
                 with self.subTest(baseurl=baseurl):
                     site = Path(temporary) / (baseurl.strip("/") or "root")
@@ -568,7 +787,7 @@ with staged_outputs(root / '.catalog.build', {'catalog': root / 'catalog', 'site
     def test_jekyll_theme_in_browser(self) -> None:
         from playwright.sync_api import sync_playwright
 
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             site = Path(temporary) / "repo-templates"
             build = self.run_jekyll(site, "/repo-templates")
             self.assertEqual(0, build.returncode, build.stdout + build.stderr)
@@ -616,7 +835,7 @@ with staged_outputs(root / '.catalog.build', {'catalog': root / 'catalog', 'site
 
     @unittest.skipIf(os.name == "nt", "the executable Python Jekyll fixture uses a POSIX shebang")
     def test_build_script_isolates_outputs_and_rejects_invalid_path(self) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             project = Path(temporary)
             bin_dir = project / "bin"
             bin_dir.mkdir()
@@ -648,7 +867,7 @@ target.mkdir(parents=True, exist_ok=True)
                 )
                 self.assertEqual(0, result.returncode, result.stderr)
                 for artifact in ("catalog", "site"):
-                    marker = project / "builds" / artifact / config.lower() / "result"
+                    marker = project / "builds" / artifact / "result"
                     self.assertEqual(artifact, marker.read_text().strip())
                     marker.write_text(config)
             env["TEMPLATE_BUILD_CONFIGURATION"] = "Debug"
@@ -656,9 +875,7 @@ target.mkdir(parents=True, exist_ok=True)
                 0, subprocess.run(command, cwd=project, env=env, check=False).returncode
             )
             for artifact in ("catalog", "site"):
-                self.assertEqual(
-                    "Release", (project / "builds" / artifact / "release/result").read_text()
-                )
+                self.assertEqual(artifact, (project / "builds" / artifact / "result").read_text())
             env["TEMPLATE_BUILD_CONFIGURATION"] = "../other"
             self.assertNotEqual(
                 0, subprocess.run(command, cwd=project, env=env, check=False).returncode

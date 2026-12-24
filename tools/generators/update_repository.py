@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
@@ -17,10 +18,26 @@ from pathlib import Path, PurePosixPath
 if __package__:
     from ..scripts import template_paths
     from .manifest import replay_arguments, template_receipt, version
-    from .release import CATALOG, child_environment, git, read_archive, render
+    from .release import (
+        CATALOG,
+        RETRY_DELAYS,
+        child_environment,
+        git,
+        read_archive,
+        render,
+        transient_rename_error,
+    )
 else:
     from manifest import replay_arguments, template_receipt, version
-    from release import CATALOG, child_environment, git, read_archive, render
+    from release import (
+        CATALOG,
+        RETRY_DELAYS,
+        child_environment,
+        git,
+        read_archive,
+        render,
+        transient_rename_error,
+    )
     from scripts import template_paths
 
 RECEIPT = "templates.json"
@@ -28,6 +45,8 @@ STATE = "template-updater"
 PLAN_SCHEMA = 3
 checked_path = template_paths.checked_path
 relative_path = template_paths.managed_path
+filesystem_path = template_paths.filesystem_path
+UNSPECIFIED = object()
 
 
 def encoded(value):
@@ -35,28 +54,61 @@ def encoded(value):
 
 
 def project_root(path):
-    root = path.resolve(strict=True)
-    top = Path(os.fsdecode(git(root, "rev-parse", "--show-toplevel").rstrip())).resolve()
-    if root != top or root == CATALOG or root in CATALOG.parents:
+    root = canonical_root(path)
+    top = canonical_root(Path(os.fsdecode(git(root, "rev-parse", "--show-toplevel").rstrip())))
+    catalog = template_paths.logical_path(CATALOG)
+    if root != top or root == catalog or root in catalog.parents:
         raise ValueError("Specify a consuming Git repository root")
     return root
 
 
+def canonical_root(path):
+    """Keep extended prefixes on filesystem calls, never in the stored project name."""
+    return template_paths.logical_path(filesystem_path(path).resolve(strict=True))
+
+
 def file_state(root, rel, *, local_mode=True):
     item = checked_path(root, relative_path(rel).parts)
+    observed = observe_file(item)
+    if observed is None:
+        return None
+    state, _ = observed
+    if not local_mode:
+        state.pop("mode", None)
+    return state
+
+
+def observe_file(path):
+    """Capture contents, permissions and filesystem identity for guarded writes."""
+    path = filesystem_path(path)
+    for delay in RETRY_DELAYS:
+        try:
+            return read_observation(path)
+        except OSError as error:
+            if delay is None or not transient_rename_error(error):
+                raise
+            time.sleep(delay)
+
+
+def read_observation(path):
     try:
-        info = item.lstat()
+        info = path.lstat()
     except FileNotFoundError:
         return None
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-        raise ValueError(f"Expected an independent regular file: {rel}")
+    if not template_paths.independent_file(info):
+        raise ValueError(f"Expected an independent regular file: {path}")
+    with path.open("rb") as stream:
+        opened = os.fstat(stream.fileno())
+        if not template_paths.independent_file(opened) or not os.path.samestat(info, opened):
+            raise ValueError(f"File changed while opening: {path}")
+        content = stream.read()
     state = {
-        "data": base64.b64encode(item.read_bytes()).decode("ascii"),
+        "data": base64.b64encode(content).decode("ascii"),
         "executable": os.name != "nt" and bool(info.st_mode & stat.S_IXUSR),
     }
-    if local_mode and os.name != "nt":
+    if os.name != "nt":
         state["mode"] = stat.S_IMODE(info.st_mode)
-    return state
+    return state, file_identity_info(info)
 
 
 def data(state):
@@ -72,25 +124,117 @@ def owns_file(path, identity):
     if identity is None or not identity[1]:
         return False
     try:
-        info = path.lstat()
+        info = filesystem_path(path).lstat()
     except FileNotFoundError:
         return False
-    return (
-        stat.S_ISREG(info.st_mode)
-        and not template_paths.is_link(info)
-        and file_identity_info(info) == identity
-    )
+    return template_paths.independent_file(info) and file_identity_info(info) == identity
+
+
+def require_state(path, observed, expected):
+    if expected is UNSPECIFIED:
+        return
+    state = observed[0] if observed is not None else None
+    if expected is not None and "mode" not in expected:
+        state = template_state(state)
+    if state != expected:
+        raise ValueError(f"Managed file changed while applying or recovering: {path}")
+
+
+def require_identity(path, observed, expected):
+    """Content equality does not prove that the updater installed this file."""
+    if expected is not UNSPECIFIED and (
+        not observed or not expected or not expected[1] or observed[1] != expected
+    ):
+        raise ValueError(f"Unconfirmed file identity; inspect the file and journal: {path}")
+
+
+def guarded_move(
+    source, destination, expected_source, expected_destination, *, replace, guard=None
+):
+    """Retry one rename only while both observed states still agree."""
+    if replace:
+        operation = os.replace
+    elif os.name == "nt":
+        operation = os.rename
+    else:
+        if __package__:
+            from .named import rename_exclusive as operation
+        else:
+            from named import rename_exclusive as operation
+    source, destination = filesystem_path(source), filesystem_path(destination)
+    for delay in RETRY_DELAYS:
+        if guard is not None:
+            guard()
+        if (
+            observe_file(source) != expected_source
+            or observe_file(destination) != expected_destination
+        ):
+            raise ValueError(f"File changed before rename: {source} -> {destination}")
+        try:
+            operation(source, destination)
+        except OSError as error:
+            actual_source = observe_file(source)
+            actual_destination = observe_file(destination)
+            if actual_source is None and actual_destination == expected_source:
+                return
+            if actual_source != expected_source or actual_destination != expected_destination:
+                raise ValueError(f"Unconfirmed rename state: {source} -> {destination}") from error
+            if delay is None or not transient_rename_error(error):
+                raise
+            time.sleep(delay)
+        else:
+            return
+
+
+def guarded_unlink(path, expected, *, guard=None):
+    """Remove only the recorded file, including after a temporary sharing error."""
+    path = filesystem_path(path)
+    for delay in RETRY_DELAYS:
+        if guard is not None:
+            guard()
+        actual = observe_file(path)
+        if actual != expected:
+            raise ValueError(f"File changed before removal: {path}")
+        if actual is None:
+            return
+        try:
+            path.unlink()
+        except OSError as error:
+            actual = observe_file(path)
+            if actual is None:
+                return
+            if actual != expected:
+                raise ValueError(f"Unconfirmed removal state: {path}") from error
+            if delay is None or not transient_rename_error(error):
+                raise
+            time.sleep(delay)
+        else:
+            return
 
 
 def atomic_write(
-    path, content, executable=False, *, mode=None, temporary=None, private=False, on_create=None
+    path,
+    content,
+    executable=False,
+    *,
+    mode=None,
+    temporary=None,
+    private=False,
+    on_create=None,
+    expected=UNSPECIFIED,
+    expected_identity=UNSPECIFIED,
+    guard=None,
 ):
+    path = filesystem_path(path)
+    previous = observe_file(path)
+    require_state(path, previous, expected)
+    require_identity(path, previous, expected_identity)
     if temporary is None:
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, name = tempfile.mkstemp(prefix=".template-write-", dir=path.parent)
         temp = Path(name)
     else:
-        temp = temporary
+        temp = filesystem_path(temporary)
         fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
     identity = file_identity_info(os.fstat(fd))
     try:
@@ -104,16 +248,40 @@ def atomic_write(
             temp.chmod(mode if mode is not None else (0o755 if executable else 0o644))
         if not owns_file(temp, identity):
             raise ValueError(f"Temporary file changed while writing: {temp}")
-        os.replace(temp, path)
+        staged = observe_file(temp)
+        if staged is None or staged[1] != identity or data(staged[0]) != content:
+            raise ValueError(f"Temporary file changed while writing: {temp}")
+        guarded_move(temp, path, staged, previous, replace=expected is not None, guard=guard)
     finally:
         if owns_file(temp, identity):
-            temp.unlink(missing_ok=True)
+            try:
+                observed = observe_file(temp)
+                if observed and observed[1] == identity and content.startswith(data(observed[0])):
+                    guarded_unlink(temp, observed)
+            except (OSError, ValueError):
+                # The owning journal (if present) can recover a blocked temporary.
+                pass
 
 
-def replace_file(root, rel, state, *, temporary=None, on_create=None):
-    path = checked_path(root, relative_path(rel).parts)
+def replace_file(
+    root,
+    rel,
+    state,
+    *,
+    temporary=None,
+    on_create=None,
+    expected=UNSPECIFIED,
+    expected_identity=UNSPECIFIED,
+):
+    def guard():
+        return checked_path(root, relative_path(rel).parts)
+
+    path = guard()
     if state is None:
-        path.unlink(missing_ok=True)
+        previous = observe_file(path)
+        require_state(path, previous, expected)
+        require_identity(path, previous, expected_identity)
+        guarded_unlink(path, previous, guard=guard)
     else:
         atomic_write(
             path,
@@ -122,6 +290,9 @@ def replace_file(root, rel, state, *, temporary=None, on_create=None):
             mode=state.get("mode"),
             temporary=temporary,
             on_create=on_create,
+            expected=expected,
+            expected_identity=expected_identity,
+            guard=guard,
         )
 
 
@@ -158,13 +329,12 @@ def read_receipt(root):
 
 
 def template_files(root):
-    files = set()
-    for path in root.rglob("*"):
-        if template_paths.is_link(path.lstat()):
-            raise ValueError(f"Link in rendered release: {path}")
-        if not path.is_dir():
-            files.add(relative_path(path.relative_to(root).as_posix()).as_posix())
-    return files
+    root = filesystem_path(root)
+    return {
+        relative_path(path.relative_to(root).as_posix()).as_posix()
+        for path in template_paths.strict_entries(root)
+        if path.is_file()
+    }
 
 
 def merge_text(old, current, new, scratch):
@@ -185,15 +355,24 @@ def merge_text(old, current, new, scratch):
     )
     if restore_crlf:
         texts[0] = texts[0].replace(b"\r\n", b"\n")
-    paths = [scratch / name for name in ("current", "old", "new")]
+    names = ("current", "old", "new")
+    paths = [filesystem_path(scratch) / name for name in names]
     for path, content in zip(paths, texts, strict=True):
         path.write_bytes(content)
-    result = subprocess.run(
-        ["git", "merge-file", "-p", *map(str, paths)],
-        capture_output=True,
+    result = template_paths.run_git(
+        scratch,
+        "merge-file",
+        "-p",
+        *names,
         check=False,
         env=child_environment(),
     )
+    if result.returncode < 0 or result.returncode > 127 or result.stderr.strip():
+        diagnostic = result.stderr.decode("utf-8", errors="replace").strip()
+        raise template_paths.GitPathError(
+            f"Git merge-file failed in {template_paths.logical_path(scratch)} "
+            f"(exit {result.returncode}): {diagnostic or 'no diagnostic'}"
+        )
     if result.returncode:
         return None
     return {
@@ -234,7 +413,7 @@ def contract_conflicts(root, contract, actions):
             kind = "directory"
         else:
             try:
-                current = checked_path(root, relative_path(path).parts)
+                current = filesystem_path(checked_path(root, relative_path(path).parts))
                 kind = "directory" if current.is_dir() else "file" if current.is_file() else None
                 if kind is None and current.exists():
                     kind = "unsupported"
@@ -257,7 +436,7 @@ def by_folded_path(paths):
 
 def case_siblings(root, path):
     """Read directory entry spellings even on case-insensitive filesystems."""
-    destination = checked_path(root, relative_path(path).parts)
+    destination = filesystem_path(checked_path(root, relative_path(path).parts))
     try:
         return {
             entry.name
@@ -266,6 +445,42 @@ def case_siblings(root, path):
         }
     except FileNotFoundError:
         return set()
+
+
+def directory_case_conflicts(root, old_paths, new_paths, selected):
+    """Check all managed ancestors, including a change of both directory and leaf name."""
+
+    def parents(files):
+        for file in files:
+            for parent in PurePosixPath(file).parents:
+                if parent.parts:
+                    yield parent.as_posix()
+
+    managed = {name.casefold() for name in parents(selected)}
+    names = {}
+    for path in parents(old_paths | new_paths):
+        if path.casefold() in managed:
+            names.setdefault(path.casefold(), set()).add(path)
+    checked = set()
+    for key in sorted(names, key=lambda p: (p.count("/"), p)):
+        path = min(names[key])
+        relative = relative_path(path)
+        if any(parent.as_posix().casefold() in checked for parent in relative.parents):
+            continue
+        try:
+            siblings = case_siblings(root, path)
+        except (OSError, ValueError) as error:
+            reason = str(error)
+        else:
+            spellings = siblings | {PurePosixPath(name).name for name in names[key]}
+            if len(spellings) == 1:
+                continue
+            reason = (
+                "Manual migration required: directory name changes case "
+                f"({', '.join(sorted(spellings))})"
+            )
+        checked.add(key)
+        yield {"path": path, "reason": reason}
 
 
 def plan_file(root, old_dir, new_dir, old_path, new_path, scratch):
@@ -299,6 +514,7 @@ def plan_file(root, old_dir, new_dir, old_path, new_path, scratch):
 
 
 def prepare_plan(root, target, scratch, catalog=CATALOG):
+    scratch = filesystem_path(scratch)
     receipt, source = read_receipt(root)
     rendered = []
     args = replay_arguments(receipt)
@@ -335,11 +551,12 @@ def prepare_plan(root, target, scratch, catalog=CATALOG):
             for parent in PurePosixPath(path).parents
             if parent.as_posix() in existing and parent.as_posix() not in incoming
         )
-    actions, conflicts = [], []
+    actions = []
+    conflicts = list(directory_case_conflicts(root, old_paths, new_paths, paths))
     for path in sorted(transitions):
         if not any(other == path or other.startswith(path + "/") for other in paths):
             continue
-        current = checked_path(root, relative_path(path).parts)
+        current = filesystem_path(checked_path(root, relative_path(path).parts))
         if current.exists() and not (current.is_file() if path in new_paths else current.is_dir()):
             conflicts.append(
                 {"path": path, "reason": "Manual migration required: file and directory overlap"}
@@ -353,6 +570,8 @@ def prepare_plan(root, target, scratch, catalog=CATALOG):
             continue
         try:
             item = plan_file(root, old_dir, new_dir, old_path, new_path, scratch)
+        except template_paths.GitPathError:
+            raise
         except (OSError, ValueError) as error:
             conflicts.append({"path": rel, "reason": str(error)})
             continue
@@ -392,7 +611,7 @@ def prepare_plan(root, target, scratch, catalog=CATALOG):
     conflicts.extend(contract_conflicts(root, new["contract"], actions))
     return {
         "schemaVersion": PLAN_SCHEMA,
-        "project": str(root),
+        "project": str(template_paths.logical_path(root)),
         "source": source,
         "target": target,
         "actions": actions,
@@ -405,9 +624,9 @@ def prepare_plan(root, target, scratch, catalog=CATALOG):
 def transaction(root):
     git_dir = Path(os.fsdecode(git(root, "rev-parse", "--absolute-git-dir").rstrip()))
     state = checked_path(git_dir, (STATE,))
-    state.mkdir(exist_ok=True)
+    filesystem_path(state).mkdir(exist_ok=True)
     lock_path = checked_path(state, ("lock",))
-    with lock_path.open("a+b") as lock:
+    with filesystem_path(lock_path).open("a+b") as lock:
         lock.seek(0, os.SEEK_END)
         if lock.tell() == 0:
             lock.write(b"0")
@@ -439,17 +658,35 @@ def journal_write(journal, record):
 
 
 def directory_identity(path):
-    info = path.lstat()
+    info = filesystem_path(path).lstat()
     if not stat.S_ISDIR(info.st_mode) or template_paths.is_link(info):
         raise ValueError(f"Expected a regular directory: {path}")
     return [info.st_dev, info.st_ino]
+
+
+def remove_created_directory(path, identity):
+    """Keep foreign or occupied directories and retry temporary sharing failures."""
+    for delay in RETRY_DELAYS:
+        try:
+            if not identity[1] or directory_identity(path) != identity:
+                return
+            filesystem_path(path).rmdir()
+            return
+        except FileNotFoundError:
+            return
+        except OSError as error:
+            if error.errno in {errno.ENOTEMPTY, errno.EEXIST}:
+                return
+            if delay is None or not transient_rename_error(error):
+                raise
+            time.sleep(delay)
 
 
 def create_parents(root, journal, record, item):
     for parent in sorted(parent_directories([item]), key=lambda path: len(path.parts)):
         path = checked_path(root, parent.parts)
         try:
-            path.mkdir()
+            filesystem_path(path).mkdir()
         except FileExistsError:
             continue
         # If interrupted before this write, recovery leaves the unconfirmed directory in place.
@@ -462,21 +699,23 @@ def matches(root, path, expected):
 
 
 def rename_backup(item):
-    source, target = relative_path(item["from"]), relative_path(item["path"])
+    target = relative_path(item["path"])
+    source = relative_path(item.get("from", item["path"]))
     backup = relative_path(item["renameBackup"])
     if (
-        source == target
+        ("from" in item and source == target)
+        or ("from" not in item and (item["after"] is not None or not item["before"]))
         or source.as_posix().casefold() != target.as_posix().casefold()
         or source.parent != target.parent
         or backup.parent != target.parent
         or not re.fullmatch(r"\.template-rename-[0-9a-f]{32}", backup.name)
     ):
-        raise ValueError("Invalid case-only rename in update journal")
+        raise ValueError("Invalid rollback backup in update journal")
     return backup
 
 
 def apply_actions(root, journal, actions):
-    if journal.exists():
+    if filesystem_path(journal).exists():
         raise ValueError("An interrupted update requires recover")
     if not actions:
         return
@@ -490,7 +729,8 @@ def apply_actions(root, journal, actions):
         for item in actions
     ]
     for item in actions:
-        if "from" in item:
+        # A removal also needs evidence: an absent file alone cannot prove who removed it.
+        if "from" in item or item["after"] is None:
             backup = relative_path(item["path"]).with_name(f".template-rename-{uuid.uuid4().hex}")
             item["renameBackup"] = backup.as_posix()
     record = {"state": "pending", "actions": actions, "createdDirectories": {}, "started": 0}
@@ -498,33 +738,47 @@ def apply_actions(root, journal, actions):
     for index, item in enumerate(actions):
         path = item["path"]
         source = item.get("from", path)
-        if not matches(root, source, item["before"]):
-            raise ValueError(f"Managed file changed while applying: {source}")
-        if "from" in item:
-            source_info = checked_path(root, relative_path(source).parts).lstat()
-            item["renameIdentity"] = file_identity_info(source_info)
+        source_path = checked_path(root, relative_path(source).parts)
+        observed_source = observe_file(source_path)
+        require_state(source_path, observed_source, item["before"])
+        if "renameBackup" in item:
+            item["renameIdentity"] = observed_source[1]
         record["started"] = index + 1
         journal_write(journal, record)
         create_parents(root, journal, record, item)
-        if "from" in item:
+        if "renameBackup" in item:
             if case_siblings(root, path) != {relative_path(source).name}:
                 raise ValueError(f"Case-only rename conflicts with local paths: {path}")
             backup = rename_backup(item)
-            if not matches(root, backup.as_posix(), None):
+            backup_path = checked_path(root, backup.parts)
+            if observe_file(backup_path) is not None:
                 raise ValueError(f"Rename backup path is occupied: {backup}")
-            checked_path(root, relative_path(source).parts).rename(root / backup)
+
+            def guard(source=source, backup=backup):
+                checked_path(root, relative_path(source).parts)
+                checked_path(root, backup.parts)
+
+            guarded_move(
+                source_path, backup_path, observed_source, None, replace=False, guard=guard
+            )
+            if item["after"] is None:
+                continue
         replace_file(
             root,
             item["path"],
             item["after"],
             temporary=journal_temporary(root, item),
             on_create=track_temporary(journal, record, item),
+            expected=None if "from" in item else item["before"],
+            expected_identity=observed_source[1]
+            if observed_source and "from" not in item
+            else UNSPECIFIED,
         )
     record["state"] = "complete"
     journal_write(journal, record)
     try:
-        retire_rename_backups(root, actions, legacy=False)
-        journal.unlink()
+        retire_rename_backups(root, actions)
+        guarded_unlink(journal, observe_file(journal))
     except (OSError, ValueError) as error:
         print(f"Update completed; run recover to clear its journal: {error}", file=sys.stderr)
 
@@ -532,13 +786,16 @@ def apply_actions(root, journal, actions):
 def track_temporary(journal, record, item):
     def created(identity):
         item["temporaryIdentity"] = identity
+        if "temporaryExpected" not in item:
+            # Keep the installed identity even if recovery itself needs another temporary.
+            item["installedIdentity"] = identity
         journal_write(journal, record)
 
     return created
 
 
-def owns_rename_backup(root, item, backup, *, legacy):
-    return (legacy or owns_file(root / backup, item.get("renameIdentity"))) and matches(
+def owns_rename_backup(root, item, backup):
+    return owns_file(root / backup, item.get("renameIdentity")) and matches(
         root, backup.as_posix(), item["before"]
     )
 
@@ -554,62 +811,104 @@ def journal_temporary(root, item):
     return checked_path(root, temporary.parent.parts) / temporary.name
 
 
-def retire_rename_backups(root, actions, *, legacy):
+def retire_rename_backups(root, actions):
     for item in actions:
-        if "from" in item:
+        if "renameBackup" in item:
             backup = rename_backup(item)
             path = checked_path(root, backup.parts)
             if not matches(root, backup.as_posix(), None):
-                if not owns_rename_backup(root, item, backup, legacy=legacy):
+                if not owns_rename_backup(root, item, backup):
                     raise ValueError(f"Unexpected local change in rename backup: {backup}")
-                path.unlink()
+                observed = observe_file(path)
+                require_state(path, observed, item["before"])
+                if observed[1] != item.get("renameIdentity"):
+                    raise ValueError(f"Unexpected local change in rename backup: {backup}")
+                guarded_unlink(
+                    path, observed, guard=lambda backup=backup: checked_path(root, backup.parts)
+                )
 
 
 def check_rollback(root, item, *, legacy):
+    """Return the installed observation only if this transaction owns the file."""
     path = item["path"]
-    if "from" not in item:
-        if matches(root, path, item["before"]) or matches(root, path, item["after"]):
+    if "from" not in item and "renameBackup" not in item:
+        if matches(root, path, item["before"]):
             return
+        if item["after"] is None:
+            raise ValueError(f"Unconfirmed deletion; inspect the file and journal: {path}")
     else:
-        source = relative_path(item["from"])
+        source = relative_path(item.get("from", path))
         target = relative_path(path)
         siblings = case_siblings(root, path)
         backup = rename_backup(item)
         if (
             siblings == {source.name}
-            and matches(root, item["from"], item["before"])
+            and matches(root, source.as_posix(), item["before"])
             and (
                 matches(root, backup.as_posix(), None)
                 or (not legacy and not owns_file(root / backup, item.get("renameIdentity")))
             )
         ):
             return
-        if owns_rename_backup(root, item, backup, legacy=legacy) and (
-            not siblings or (siblings == {target.name} and matches(root, path, item["after"]))
-        ):
+        if not owns_rename_backup(root, item, backup):
+            raise ValueError(f"Unexpected local change prevents recovery: {path}")
+        if not siblings:
             return
-    raise ValueError(f"Unexpected local change prevents recovery: {path}")
+        if siblings != {target.name} or item["after"] is None:
+            raise ValueError(f"Unexpected local change prevents recovery: {path}")
+    destination = checked_path(root, relative_path(path).parts)
+    observed = observe_file(destination)
+    require_state(destination, observed, item["after"])
+    identity = item.get("installedIdentity")
+    if identity is None and "temporaryExpected" not in item:
+        # A previous updater recorded the staged file identity before its atomic rename.
+        identity = item.get("temporaryIdentity")
+    require_identity(destination, observed, identity)
+    return observed
 
 
 def rollback_action(root, item, journal, record, *, legacy):
+    installed = check_rollback(root, item, legacy=legacy)
     temporary = journal_temporary(root, item)
     if temporary is not None and owns_file(temporary, item.get("temporaryIdentity")):
         expected = item.get("temporaryExpected") or item["after"]
-        if expected is not None and data(expected).startswith(temporary.read_bytes()):
-            temporary.unlink(missing_ok=True)
+        observed = observe_file(temporary)
+        if (
+            observed
+            and observed[1] == item.get("temporaryIdentity")
+            and expected is not None
+            and data(expected).startswith(data(observed[0]))
+        ):
+            guarded_unlink(temporary, observed)
     path = item["path"]
-    if "from" in item:
+    if "renameBackup" in item:
         backup = rename_backup(item)
         if matches(root, backup.as_posix(), None) or (
             not legacy and not owns_file(root / backup, item.get("renameIdentity"))
         ):
             return
-        if case_siblings(root, path):
-            checked_path(root, relative_path(path).parts).unlink()
-        (root / backup).rename(checked_path(root, relative_path(item["from"]).parts))
-    elif matches(root, path, item["after"]):
+        if installed is not None:
+            target = checked_path(root, relative_path(path).parts)
+            guarded_unlink(
+                target, installed, guard=lambda: checked_path(root, relative_path(path).parts)
+            )
+        backup_path = checked_path(root, backup.parts)
+        original = item.get("from", path)
+        source = checked_path(root, relative_path(original).parts)
+        observed = observe_file(backup_path)
+        require_state(backup_path, observed, item["before"])
+        if observed[1] != item.get("renameIdentity"):
+            raise ValueError(f"Unexpected local change in rename backup: {backup}")
+
+        def guard():
+            checked_path(root, backup.parts)
+            checked_path(root, relative_path(original).parts)
+
+        guarded_move(backup_path, source, observed, None, replace=False, guard=guard)
+    elif installed is not None:
         if not legacy and item["before"] is not None:
             # Never overwrite an unconfirmed file at a previously reserved path.
+            item["installedIdentity"] = installed[1]
             item["temporary"] = (
                 PurePosixPath(path).with_name(f".template-write-{uuid.uuid4().hex}").as_posix()
             )
@@ -623,13 +922,15 @@ def rollback_action(root, item, journal, record, *, legacy):
             item["before"],
             temporary=None if legacy else temporary,
             on_create=None if legacy else track_temporary(journal, record, item),
+            expected=item["after"],
+            expected_identity=installed[1],
         )
 
 
 def recover(root, journal):
-    if not journal.exists():
+    if not filesystem_path(journal).exists():
         return
-    record = json.loads(journal.read_bytes())
+    record = json.loads(filesystem_path(journal).read_bytes())
     if record["state"] == "pending":
         actions = record["actions"]
         started = record.get("started", len(actions))
@@ -649,21 +950,13 @@ def recover(root, journal):
         for item in reversed(actions):
             rollback_action(root, item, journal, record, legacy=legacy)
         for parent in sorted(directories, key=lambda path: (-len(path.parts), path)):
-            try:
-                path = checked_path(root, parent.parts)
-                identity = directories[parent]
-                if identity == directory_identity(path) and identity[1]:
-                    path.rmdir()
-            except FileNotFoundError:
-                continue
-            except OSError as error:
-                if error.errno not in {errno.ENOTEMPTY, errno.EEXIST}:
-                    raise
+            path = checked_path(root, parent.parts)
+            remove_created_directory(path, directories[parent])
     elif record["state"] == "complete":
-        retire_rename_backups(root, record.get("actions", ()), legacy="started" not in record)
+        retire_rename_backups(root, record.get("actions", ()))
     else:
         raise ValueError("Unsupported update journal")
-    journal.unlink()
+    guarded_unlink(journal, observe_file(journal))
 
 
 def require_ignored(root, *paths, git_options=()):
@@ -689,7 +982,7 @@ def verify_future_ignores(root, plan, scratch, paths):
     }
     if not rules:
         return
-    directory = scratch / "ignore-preview"
+    directory = scratch / "i"
     directory.mkdir()
     for relative in {
         (parent / ".gitignore").as_posix()
@@ -700,7 +993,7 @@ def verify_future_ignores(root, plan, scratch, paths):
             state = rules[relative]
             content = data(state) if state is not None else None
         else:
-            original = checked_path(root, PurePosixPath(relative).parts)
+            original = filesystem_path(checked_path(root, PurePosixPath(relative).parts))
             content = original.read_bytes() if original.is_file() else None
         if content is not None:
             copy = directory / relative
@@ -709,7 +1002,14 @@ def verify_future_ignores(root, plan, scratch, paths):
     git_dir = os.fsdecode(git(root, "rev-parse", "--absolute-git-dir").rstrip())
     try:
         require_ignored(
-            directory, *paths, git_options=("--git-dir", git_dir, "--work-tree", str(directory))
+            directory,
+            *paths,
+            git_options=(
+                "--git-dir",
+                git_dir,
+                "--work-tree",
+                str(template_paths.logical_path(directory)),
+            ),
         )
     except ValueError as error:
         plan["conflicts"].append({"path": ".gitignore", "reason": f"Planned ignore rules: {error}"})
@@ -752,6 +1052,27 @@ def report(root, run_id, command, message, plan=None):
             ]
     atomic_write(path, ("\n".join(lines) + "\n").encode())
     print(path)
+
+
+def replay_workspace(root, *, catalog=CATALOG):
+    """Keep replay paths short for Git and older generators without moving write stages."""
+    location = root
+    if os.name == "nt" and template_paths.windows_length(root) > template_paths.windows_length(
+        catalog
+    ):
+        location = catalog
+    parts = ("builds", "tmp") if location == catalog else (".tmp",)
+    scratch = filesystem_path(checked_path(location, parts))
+    try:
+        scratch.mkdir(parents=True, exist_ok=True)
+        return tempfile.TemporaryDirectory(prefix="r-", dir=scratch)
+    except PermissionError:
+        if location == root:
+            raise
+        # A read-only catalog remains sufficient when Git can still use the project scratch.
+        return tempfile.TemporaryDirectory(
+            prefix="r-", dir=filesystem_path(checked_path(root, (".tmp",)))
+        )
 
 
 def main(argv=None):
@@ -799,6 +1120,7 @@ def main(argv=None):
         scratch = checked_path(root, (".tmp", "template-update", run_id))
         plan_path = scratch / "plan.json"
         output_paths = (
+            ".tmp/",
             scratch.relative_to(root).as_posix() + "/",
             plan_path.relative_to(root).as_posix(),
             report_path(root, run_id).relative_to(root).as_posix(),
@@ -807,45 +1129,63 @@ def main(argv=None):
         report_allowed = True
         if command == "plan":
             target = version(args.to)
-            scratch.mkdir(parents=True)
-            with tempfile.TemporaryDirectory(prefix="", dir=scratch) as render_dir:
+            filesystem_path(scratch).mkdir(parents=True)
+            with replay_workspace(root) as render_dir:
                 plan = prepare_plan(root, target, Path(render_dir))
                 verify_future_ignores(root, plan, Path(render_dir), output_paths)
             atomic_write(plan_path, encoded(plan), private=True)
             print(plan_path)
             report(root, run_id, command, "FAIL" if plan["conflicts"] else "PASS", plan)
             return 2 if plan["conflicts"] else 0
-        saved = json.loads(args.plan.read_bytes())
+        saved = json.loads(filesystem_path(args.plan).read_bytes())
         if not isinstance(saved, dict) or saved.get("schemaVersion") != PLAN_SCHEMA:
             raise ValueError("Unsupported update plan format; run plan again")
-        if saved.get("project") != str(root):
+        stored_root = saved.get("project")
+        if not isinstance(stored_root, str) or template_paths.logical_path(stored_root) != root:
             raise ValueError("Plan belongs to a different project; run plan again")
+        # Older Windows plans may store the extended spelling of this same root.
+        saved["project"] = str(root)
         with transaction(root) as journal:
-            if journal.exists():
+            if filesystem_path(journal).exists():
                 raise ValueError("An interrupted update requires recover")
             if git(root, "status", "--porcelain", "--untracked-files=all"):
                 raise ValueError("Apply requires a clean Git worktree and index")
-            scratch.mkdir(parents=True)
-            with tempfile.TemporaryDirectory(prefix="", dir=scratch) as render_dir:
+            filesystem_path(scratch).mkdir(parents=True)
+            with replay_workspace(root) as render_dir:
                 plan = prepare_plan(root, version(saved["target"]), Path(render_dir))
                 verify_future_ignores(root, plan, Path(render_dir), output_paths)
             if plan != saved or plan["conflicts"]:
                 raise ValueError("Plan is stale or has conflicts; run plan again")
             if git(root, "status", "--porcelain", "--untracked-files=all"):
                 raise ValueError("The Git worktree or index changed while applying")
-            apply_actions(root, journal, plan["actions"])
+            try:
+                apply_actions(root, journal, plan["actions"])
+            except (OSError, ValueError):
+                if filesystem_path(journal).exists():
+                    print(
+                        f"Update interrupted; journal retained at {journal}. "
+                        f'Run make -f make/Makefile update-recover PROJECT="{root}"',
+                        file=sys.stderr,
+                    )
+                raise
         try:
             report(root, run_id, command, "PASS", plan)
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
             print(f"Update completed; could not write its report: {error}", file=sys.stderr)
         return 0
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+        diagnostic = (
+            error.stderr.decode("utf-8", "replace").strip()
+            if isinstance(error, subprocess.CalledProcessError) and error.stderr
+            else ""
+        )
+        message = diagnostic or str(error)
         if report_allowed:
             try:
-                report(root, run_id, args.command, f"FAIL\n\n{error}", plan)
+                report(root, run_id, args.command, f"FAIL\n\n{message}", plan)
             except (OSError, ValueError, subprocess.CalledProcessError):
                 pass
-        parser.exit(1, f"{error}\n")
+        parser.exit(1, f"{message}\n")
 
 
 if __name__ == "__main__":

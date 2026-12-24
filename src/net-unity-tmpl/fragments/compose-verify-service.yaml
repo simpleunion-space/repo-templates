@@ -6,3 +6,9 @@
     command: ["python3", "tools/scripts/{{COMPOSE_TASK_SCRIPT}}"]
     volumes:
       - ../..:/workspace:ro
+      - type: bind
+        source: ../../.dockerignore
+        target: /workspace/${TEMPLATE_DOTENV_MASK:-.env}
+        read_only: true
+        bind:
+          create_host_path: false

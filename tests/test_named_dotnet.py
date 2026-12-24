@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class NamedDotnetTests(unittest.TestCase):
     def test_repeated_component_names_do_not_change_xml_or_root_folders(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             for name in ("src", "tests", "Project"):
                 with self.subTest(name=name):
                     output = Path(temporary) / name
@@ -36,7 +36,7 @@ class NamedDotnetTests(unittest.TestCase):
                     self.assertTrue(all((output / path).is_file() for path in paths))
 
     def test_components_cannot_use_ignored_output_directories(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             output = Path(temporary) / "project"
             for profile, name in (
                 ("net-library", "bin"),
@@ -54,7 +54,7 @@ class NamedDotnetTests(unittest.TestCase):
             self.assertFalse(output.exists())
 
     def test_ordinary_profiles_emit_qualified_names_for_framework_collisions(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             repository = Path(temporary) / "project"
             generate_repository.build_tree(
                 ROOT,
@@ -91,7 +91,7 @@ class NamedDotnetTests(unittest.TestCase):
             ("net-workerapp", "Jobs"),
             ("net-workerapp", "Queue"),
         ]
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             output = Path(temporary) / "project"
             named.generate("Demo", components, output)
             solution = (output / "Demo.slnx").read_text()
@@ -140,7 +140,7 @@ class NamedDotnetTests(unittest.TestCase):
                 self.assertIn(f"  {service}:", compose)
 
     def test_component_identifier_is_not_replaced_inside_other_names(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             root = Path(temporary)
             file = root / "input.cs"
             file.write_text(
@@ -152,13 +152,13 @@ class NamedDotnetTests(unittest.TestCase):
             )
 
     def test_rejects_language_and_framework_identifiers(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             for name in ("Shared", "Public", "Console"):
                 with self.subTest(name=name), self.assertRaises(ValueError):
                     named.generate("Demo", [("net-library", name)], Path(temporary) / name)
 
     def test_dotnet_profiles_reject_invalid_csharp_names_before_render(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             destination = Path(temporary) / "project"
             for profile, name, kwargs, option in (
                 ("net-library", "My-App", {}, "NAME"),
@@ -180,7 +180,7 @@ class NamedDotnetTests(unittest.TestCase):
             self.assertFalse(destination.exists())
 
     def test_dotted_csharp_names_and_other_branch_slugs_are_preserved(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary:
+        with tempfile.TemporaryDirectory(dir=ROOT / "builds/tmp/tests") as temporary:
             root = Path(temporary)
             generate_repository.build_tree(
                 ROOT,

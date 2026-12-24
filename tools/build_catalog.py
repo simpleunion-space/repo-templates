@@ -7,7 +7,6 @@ import gzip
 import io
 import json
 import os
-import stat
 import subprocess
 import sys
 import tarfile
@@ -15,10 +14,26 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 if __package__:
-    from .scripts.template_paths import checked_path, local_path, portable_path, profile_output_path
+    from .scripts.template_paths import (
+        checked_path,
+        filesystem_path,
+        independent_file,
+        local_path,
+        portable_path,
+        profile_output_path,
+        run_git,
+    )
     from .scripts.template_receipt import version as semver
 else:
-    from scripts.template_paths import checked_path, local_path, portable_path, profile_output_path
+    from scripts.template_paths import (
+        checked_path,
+        filesystem_path,
+        independent_file,
+        local_path,
+        portable_path,
+        profile_output_path,
+        run_git,
+    )
     from scripts.template_receipt import version as semver
 
 ARTIFACT_TYPE = "local-repository-template-catalog-build"
@@ -97,8 +112,6 @@ def local_snapshot_path(path: PurePosixPath) -> bool:
     parts = path.parts
     if local_path(path) or parts[0].casefold() in SNAPSHOT_OUTPUT_DIRECTORIES:
         return True
-    if any(part.casefold().endswith(".egg-info") for part in parts):
-        return True
     if len(parts) < 3 or parts[0] != "src" or not parts[1].endswith("-tmpl"):
         return False
     profile = parts[1].removesuffix("-tmpl")
@@ -111,19 +124,14 @@ def local_snapshot_path(path: PurePosixPath) -> bool:
 
 def read_input(root: Path, name: str) -> bytes:
     """Read a regular source file without traversing links or junctions."""
-    parts = PurePosixPath(name).parts
-    path = root
-    for index, part in enumerate(parts):
-        path /= part
-        metadata = path.lstat()
-        reparsed = getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-        expected = stat.S_ISREG if index == len(parts) - 1 else stat.S_ISDIR
-        if reparsed or not expected(metadata.st_mode):
-            raise ValueError(f"Unsafe snapshot input: {name}")
+    path = filesystem_path(checked_path(root, portable_path(name, allow_tokens=True).parts))
+    metadata = path.lstat()
+    if not independent_file(metadata):
+        raise ValueError(f"Unsafe snapshot input: {name}")
     with path.open("rb") as stream:
         opened = os.fstat(stream.fileno())
         same_file = not (metadata.st_ino and opened.st_ino) or os.path.samestat(metadata, opened)
-        if not stat.S_ISREG(opened.st_mode) or not same_file:
+        if not independent_file(opened) or not same_file:
             raise ValueError(f"Snapshot input changed while opening: {name}")
         return stream.read()
 
@@ -136,10 +144,10 @@ def tracked_paths(root: Path, *, env=None) -> list[str]:
         if not key.upper().startswith("GIT_")
     }
     try:
-        command = ["git", "-C", str(root), "-c", f"safe.directory={root.resolve()}"]
-        if subprocess.check_output([*command, "rev-parse", "--show-prefix"], env=settings).strip():
+        options = ("-c", f"safe.directory={root.resolve()}")
+        if run_git(root, *options, "rev-parse", "--show-prefix", env=settings).stdout.strip():
             raise ValueError("The catalog must be the root of a Git working tree")
-        data = subprocess.check_output([*command, "ls-files", "-z", "--cached"], env=settings)
+        data = run_git(root, *options, "ls-files", "-z", "--cached", env=settings).stdout
     except subprocess.CalledProcessError as error:
         raise ValueError("Cannot select catalog inputs from the Git index") from error
     return data.decode("utf-8").split("\0")[:-1]
@@ -148,6 +156,7 @@ def tracked_paths(root: Path, *, env=None) -> list[str]:
 def selection_paths(paths: list[str], *, strict=False) -> list[str]:
     """Validate portable names and exclude local files from snapshot inputs."""
     seen = set()
+    spellings = {}
     selected = []
     for name in paths:
         path = portable_path(name, allow_tokens=True)
@@ -158,6 +167,11 @@ def selection_paths(paths: list[str], *, strict=False) -> list[str]:
         if name.casefold() in seen:
             raise ValueError(f"Duplicate snapshot path: {name}")
         seen.add(name.casefold())
+        for item in (path, *path.parents):
+            spelling = item.as_posix()
+            previous = spellings.setdefault(spelling.casefold(), spelling)
+            if previous != spelling:
+                raise ValueError(f"Case-insensitive snapshot path collision: {name}")
         selected.append(name)
     return sorted(selected)
 
@@ -169,14 +183,14 @@ def catalog_paths(root: Path, *, indexed_paths=None, strict=False, env=None) -> 
     for name in selection_paths(candidates, strict=strict):
         try:
             path = checked_path(root, PurePosixPath(name).parts)
-            info = path.lstat()
+            info = filesystem_path(path).lstat()
         except FileNotFoundError:
             if strict:
                 raise ValueError(f"Tracked snapshot input is missing: {name}") from None
             continue
         except ValueError as error:
             raise ValueError(f"Unsafe snapshot input: {name}") from error
-        if not stat.S_ISREG(info.st_mode):
+        if not independent_file(info):
             raise ValueError(f"Unsafe snapshot input: {name}")
         entries.append(name)
     return entries
@@ -254,8 +268,8 @@ def main(argv: list[str] | None = None) -> int:
         indexed_paths = None
         if args.inputs_file:
             name = portable_path(args.inputs_file).as_posix()
-            if not name.startswith(".tmp/"):
-                raise ValueError("Catalog inputs must be passed through .tmp/")
+            if not name.startswith("builds/tmp/"):
+                raise ValueError("Catalog inputs must be passed through builds/tmp/")
             indexed_paths = read_input(args.catalog_root, name).decode("utf-8").split("\0")[:-1]
         assets = build_catalog_assets(
             args.catalog_root, args.output_dir, indexed_paths=indexed_paths

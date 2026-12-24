@@ -53,14 +53,16 @@ repo-template/
 ├── tests/  # generation, update, build, and profile regression tests
 ├── tools/{generators/,build_catalog.py}  # generation, updates, and snapshots
 ├── tools/docker/{Dockerfile*,verify.yaml,build.yaml,tests.yaml,compose.yaml,release-checks.yaml}  # catalog containers and tasks
-└── tools/scripts/  # containers, verification, builds, tests, and releases
+├── tools/checks/  # coverage, profile matrix, stage reports and release checks
+├── tools/release/  # release preparation, publication, archive and site verification
+└── tools/scripts/  # Compose tasks, build, verification, tests and common utilities
 ```
 
 `base-tmpl/.template/template.json` defines the shared contract. For every other profile, `.template/profile.json` defines inheritance, required paths, and removals. `overlay/` supplies project files and `fragments/` merge into shared files and Compose. The generator writes `templates.json` at the project root.
 
-`build` writes `builds/<component>/<config>/` for applicable builds (`catalog` and `site` in the catalog). `verify`, `build`, and `tests` write `reports/<check>/<run>/report.md`. The updater saves plans under `.tmp/template-update/` and Markdown under `reports/template-update/` in the project being updated. Tests and profile tools use `.tmp/` for temporary data, coverage, and logs.
+In the catalog, `builds/catalog/` and `builds/site/` hold the latest successful build. `builds/projects/` holds all 22 generated examples, and `reports/<command>.md` holds the latest outcome of each command. Temporary catalog files go to `builds/tmp/` and logs to `reports/logs/`. Generated repositories keep `builds/<component>/<config>/`, `reports/<check>/<run>/report.md` and `.tmp/`. The updater writes plans and reports inside the project being updated.
 
-`release-prepare` saves the reviewed TAR.GZ, ZIP, and the static site for local review under `builds/publication/release/v<SemVer>/`. With `TAG`, it supplements an already reviewed release with a ZIP archive. `release-publish` compares both archives with local and remote tags using Git HTTPS and publishes them through the REST APIs. GitHub and GitVerse build Pages from `master:/docs`. Both commands write `reports/publication/<run>/report.md` and keep working copies in `.tmp/publication/`.
+`release-prepare` keeps only the last successful release in `builds/release/`. It contains the TAR.GZ and ZIP archives, `summary.md`, `preparation.json` and `checks.json`. `TAG` selects an existing tag. Each new preparation starts with a clean checkout under `builds/tmp/`. `release-publish` compares both archives with local and remote tags over HTTPS and uploads missing attachments using the REST APIs. `CHECK=1` checks both platforms before publication. GitHub and GitVerse build Pages from `master:/docs`. `release-verify` checks both published archives and compares the sites with a temporary Jekyll build from the tag.
 
 Paths are relative to the generated repository. Each profile inherits its parent tree and lists files it adds or replaces. Removals follow the tree. `<name>` is the project name, and `<package>` is its Python slug with underscores. Named generation uses the selected component names in paths.
 
@@ -75,7 +77,7 @@ Paths are relative to the generated repository. Each profile inherits its parent
 ├── make/{Makefile,common.mk}  # public targets and recipes
 ├── {src,tests}/.gitkeep  # empty source and test directories
 ├── tools/docker/{Dockerfile,verify.yaml,tests.yaml}  # image and basic check tasks
-├── tools/scripts/{verify_template,template_receipt,template_paths,verify,tests,run_unit_tests,run_compose,build_output}.py  # contract, tasks, and build publishing
+├── tools/scripts/{verify_template,template_receipt,template_paths,verify,tests,run_unit_tests,run_compose,build_output,build_inputs}.py  # contract, tasks, build inputs and publishing
 └── tools/coverage/gate.py  # Cobertura coverage thresholds
 ```
 
@@ -86,6 +88,7 @@ net ← base
 ├── <name>.slnx, global.json, Directory.Build.props, Directory.Packages.props  # solution, SDK, and shared NuGet settings
 ├── .gitignore, .dockerignore, <name>.code-workspace, docs/{profile*,make-contract*,coverage}.md  # .NET workspace and profile documentation
 ├── tools/docker/{Dockerfile.sdk,verify.yaml,build.yaml,tests.yaml}  # SDK and verify, build, and test tasks
+├── tools/scripts/dotnet_names.json  # shared C# naming rules for generation and offline verification
 ├── tools/scripts/{verify,build,tests}.py  # .NET tasks
 └── tools/coverage/{policy.json,gate.py,run.py,merge.py,cli_smoke.py,cli_target.py}  # policy and collection for unit and smoke coverage
 ```
@@ -176,7 +179,7 @@ python ← base
 ├── pyproject.toml, .gitignore, .dockerignore, <name>.code-workspace  # Ruff, pytest, and IDE settings
 ├── docs/{profiles/python*,make-contract*,coverage}.md  # profile, commands, and coverage
 ├── tools/docker/{Dockerfile,verify.yaml,build.yaml,tests.yaml}  # Python image and tasks
-├── tools/scripts/{verify,build,tests,install_runtime}.py  # verify, packaging, tests, and installation
+├── tools/scripts/{verify,build,tests,install_runtime,package_metadata}.py  # metadata, packaging, tests, and installation
 └── tools/coverage/{.coveragerc,policy.json,gate.py,run.py,pytest_plugin.py}  # pytest coverage configuration and checks
 ```
 

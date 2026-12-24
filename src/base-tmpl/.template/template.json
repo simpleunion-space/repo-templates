@@ -112,6 +112,11 @@
       "status": "optional"
     },
     {
+      "path": "tools/scripts/build_inputs.py",
+      "kind": "file",
+      "status": "optional"
+    },
+    {
       "path": "tools/scripts/verify.py",
       "kind": "file",
       "status": "required"

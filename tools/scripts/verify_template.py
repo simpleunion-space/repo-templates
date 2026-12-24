@@ -9,10 +9,28 @@ import sys
 from pathlib import Path, PurePosixPath
 
 if __package__:
-    from .template_paths import checked_path, is_link, local_path, portable_path
+    from .template_paths import (
+        checked_path,
+        filesystem_path,
+        independent_file,
+        local_path,
+        logical_path,
+        portable_path,
+        run_git,
+        strict_entries,
+    )
     from .template_receipt import TOKEN_BYTES, normalized_receipt
 else:
-    from template_paths import checked_path, is_link, local_path, portable_path
+    from template_paths import (
+        checked_path,
+        filesystem_path,
+        independent_file,
+        local_path,
+        logical_path,
+        portable_path,
+        run_git,
+        strict_entries,
+    )
     from template_receipt import TOKEN_BYTES, normalized_receipt
 
 ROOT_OUTPUT_DIRS = frozenset({"builds", "reports"})
@@ -77,7 +95,7 @@ def requirement_rows(requirements):
 
 def validate_requirements(root, requirements):
     """Check required paths and the kind of existing optional paths."""
-    root = Path(root).resolve()
+    root = filesystem_path(root)
     problems = []
     for name, kind, status in requirement_rows(requirements):
         try:
@@ -90,8 +108,8 @@ def validate_requirements(root, requirements):
         except ValueError as exc:
             problems.append(str(exc))
             continue
-        is_kind = stat.S_ISREG if kind == "file" else stat.S_ISDIR
-        if not is_kind(info.st_mode):
+        valid = independent_file(info) if kind == "file" else stat.S_ISDIR(info.st_mode)
+        if not valid:
             problems.append(f"Expected {kind} at path: {name}")
     if problems:
         raise ValueError("\n".join(problems))
@@ -109,7 +127,7 @@ def contract_requirements(root, catalog):
             if item["path"] not in {"templates.json", "tools/scripts/run_unit_tests.py"}
         ]
     receipt_file = checked_path(root, ("templates.json",))
-    if not stat.S_ISREG(receipt_file.lstat().st_mode):
+    if not independent_file(receipt_file.lstat()):
         raise ValueError(f"Expected a regular file: {receipt_file}")
     receipt = normalized_receipt(json.loads(receipt_file.read_text(encoding="utf-8")))
     for name in receipt.get("managedPaths", ()):
@@ -118,44 +136,32 @@ def contract_requirements(root, catalog):
             info = path.lstat()
         except FileNotFoundError:
             continue
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        if not independent_file(info):
             raise ValueError(f"Expected an independent regular file: {name}")
     return receipt["contract"]["pathRequirements"]
 
 
-def fail_scan(error):
-    raise error
-
-
 def unresolved_paths(root, catalog, *, exclude=None):
     ignored_root = ROOT_OUTPUT_DIRS | ({"src"} if catalog else set())
+    root = filesystem_path(root)
     found = []
-    for current, dirs, files in os.walk(root, onerror=fail_scan):
-        directory = Path(current)
-        prefix = PurePosixPath(directory.relative_to(root).as_posix())
-        dirs[:] = sorted(
-            name
-            for name in dirs
-            if (prefix.parts or name.casefold() not in ignored_root)
-            and not local_path(prefix / name)
-            and (exclude is None or not exclude(prefix / name))
-            and not is_link((directory / name).lstat())
+
+    def excluded(path):
+        return (
+            path.parts[0].casefold() in ignored_root
+            or local_path(path)
+            or (exclude is not None and exclude(path))
         )
-        for name in [*dirs, *sorted(files)]:
-            path = directory / name
-            if local_path(prefix / name) or (exclude is not None and exclude(prefix / name)):
-                continue
-            if (catalog and "{{" in name) or TOKEN_BYTES.search(os.fsencode(name)):
+
+    for path in strict_entries(root, excluded=excluded):
+        if (catalog and "{{" in path.name) or TOKEN_BYTES.search(os.fsencode(path.name)):
+            found.append(path.relative_to(root).as_posix())
+            continue
+        if catalog or path.is_dir() or path.suffix.casefold() in BINARY_SUFFIXES:
+            continue
+        with path.open("rb") as source:
+            if any(TOKEN_BYTES.search(line) for line in source):
                 found.append(path.relative_to(root).as_posix())
-                continue
-            if catalog or path.suffix.casefold() in BINARY_SUFFIXES or name in dirs:
-                continue
-            info = path.lstat()
-            if not stat.S_ISREG(info.st_mode) or is_link(info):
-                continue
-            with path.open("rb") as source:
-                if any(TOKEN_BYTES.search(line) for line in source):
-                    found.append(path.relative_to(root).as_posix())
     return found
 
 
@@ -191,16 +197,23 @@ def has_git_metadata(root):
 
 def verify_git(root):
     if has_git_metadata(root):
-        command = ["git", "-c", f"safe.directory={root.as_posix()}", "-C", str(root)]
-        top_level = subprocess.check_output([*command, "rev-parse", "--show-toplevel"])
-        if Path(os.fsdecode(top_level.rstrip())).resolve() == root:
-            subprocess.run([*command, "diff", "--check"], check=True)
-            subprocess.run([*command, "diff", "--cached", "--check"], check=True)
+        settings = {
+            key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")
+        }
+        options = ("-c", f"safe.directory={logical_path(root).as_posix()}")
+        top_level = run_git(root, *options, "rev-parse", "--show-toplevel", env=settings).stdout
+        if Path(os.fsdecode(top_level.rstrip())).resolve() == logical_path(root).resolve():
+            for arguments in (("diff", "--check"), ("diff", "--cached", "--check")):
+                try:
+                    run_git(root, *options, *arguments, env=settings)
+                except subprocess.CalledProcessError as error:
+                    diagnostic = (error.stdout + error.stderr).decode("utf-8", "replace")
+                    raise ValueError(diagnostic.strip() or str(error)) from error
 
 
 def verify(root=None, *, catalog=False, exclude=None):
     """Raise an error if the given repo does not follow its local template."""
-    root = Path(root or Path.cwd()).resolve()
+    root = filesystem_path(Path(root or Path.cwd()).resolve())
     requirements = contract_requirements(root, catalog)
     validate_requirements(root, requirements)
     try:
